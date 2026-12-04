@@ -1,0 +1,35 @@
+{
+  "pages": {
+    "en": {
+      "Abgesagt (Zeit frei)": "Canceled (time free)",
+      "Alle Räume": "All rooms",
+      "Alles bezahlt": "All paid",
+      "Alles bezahlt — nächste Buchung: {0}": "All paid — next booking: {0}",
+      "Alles bezahlt.": "All paid.",
+      "Anfragen zeigen": "Show requests",
+      "Anfragen zur Entscheidung": "Requests awaiting decision",
+      "Angefragt": "Requested",
+      "Bestätigen oder absagen": "Confirm or decline",
+      "Bestätigt & kommend": "Confirmed & upcoming",
+      "Bezahlt": "Paid",
+      "Bürgerhaus — Raumbuchungen": "Community Center — Room Bookings",
+      "Heute belegt": "Booked today",
+      "Heute ist der Raum frei.": "The room is free today.",
+      "Keine offenen Anfragen — nächste Buchung: {0}, {1}": "No open requests — next booking: {0}, {1}",
+      "Keine offenen Anfragen.": "No open requests.",
+      "Neue Buchung": "New booking",
+      "Prüfen": "Review",
+      "Raumtafel": "Room board",
+      "Raumtafel öffnen": "Open room board",
+      "Zahlung erfassen": "Record payment",
+      "Zahlung offen": "Payment due",
+      "warten auf Bestätigung": "awaiting confirmation",
+      "zuerst {0}, {1}": "first {0}, {1}",
+      "{0} Heute ist {1} im Haus.": "{0} Today {1} is in the house.",
+      "{0} Noch keine Buchungen — die Räume sind frei.": "{0} No bookings yet — the rooms are free.",
+      "{0} Nächste Buchung: {1}, {2}.": "{0} Next booking: {1}, {2}.",
+      "{0} {1} wartet auf deine Antwort.": "{0} {1} is waiting for your reply."
+    }
+  },
+  "v": 1
+}
