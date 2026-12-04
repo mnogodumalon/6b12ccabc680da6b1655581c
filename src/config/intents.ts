@@ -20,6 +20,7 @@
 import type { ComponentType } from 'react';
 
 // <custom:intent-imports>
+import { IconCalendarCheck, IconCreditCard } from '@tabler/icons-react';
 // </custom:intent-imports>
 
 export interface IntentLink {
@@ -42,6 +43,8 @@ export interface IntentLink {
 
 export const INTENTS: IntentLink[] = [
   // <custom:intents>
+  { path: '/intents/buchung-bestaetigen-oder-absagen', label: { de: 'Buchungsanfrage bestätigen oder absagen', en: 'Confirm or cancel booking request' }, icon: IconCalendarCheck, description: 'Die Verwaltung prüft eine offene Buchungsanfrage und bestätigt sie oder sagt sie ab. Eine Absage gibt die Zeit wieder frei.' },
+  { path: '/intents/zahlung-erfassen', label: { de: 'Zahlung erfassen', en: 'Record payment' }, icon: IconCreditCard, description: 'Die Verwaltung setzt den Zahlungsstatus einer bestätigten Buchung auf bezahlt oder erstattet.' },
   // </custom:intents>
 ];
 
@@ -52,7 +55,7 @@ export const INTENTS: IntentLink[] = [
  * purpose — a scaffold update resets it to false (self-healing if Phase 2
  * never ran).
  */
-export const INTENTS_PENDING = true;
+export const INTENTS_PENDING = false;
 
 /**
  * When the Phase-1 bundle was deployed (ISO, set by the service together with

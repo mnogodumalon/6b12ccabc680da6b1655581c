@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "slug": "raum-buchen",
+      "component": "designed/RaumBuchen",
+      "title": "Raum buchen",
+      "endpoints": [
+        {
+          "entity": "raeume",
+          "op": "list",
+          "fields": [
+            "raumname",
+            "foto",
+            "groesse_qm",
+            "bestuhlung",
+            "ausstattung",
+            "veranstaltungsarten",
+            "lageplan",
+            "letzte_reinigung",
+            "stundensatz",
+            "hausmeister_vorname",
+            "hausmeister_nachname",
+            "hausmeister_telefon",
+            "hausmeister_email",
+            "hausverwaltung_webseite"
+          ]
+        },
+        {
+          "entity": "buchungen",
+          "op": "list",
+          "fields": [
+            "raum",
+            "beginn",
+            "ende",
+            "status"
+          ],
+          "scope": "r.v_status != 'abgesagt'",
+          "scope_description": "Status der Buchung ist nicht „Abgesagt“",
+          "max_records": 500
+        },
+        {
+          "entity": "buchungen",
+          "op": "create",
+          "fields": [
+            "raum",
+            "beginn",
+            "ende",
+            "mietdauer_stunden",
+            "vorname",
+            "nachname",
+            "verein",
+            "vereins_webseite",
+            "email",
+            "telefon",
+            "anlass"
+          ],
+          "preset_fields": {
+            "status": "angefragt",
+            "zahlungsstatus": "offen"
+          }
+        }
+      ]
+    }
+  ]
+}
