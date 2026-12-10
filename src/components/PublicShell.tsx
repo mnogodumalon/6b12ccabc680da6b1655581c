@@ -1,4 +1,4 @@
-import { useState, type HTMLAttributes, type ReactNode } from 'react';
+import { useCallback, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { IconLoader2, IconEye } from '@tabler/icons-react';
 import { t } from '@/i18n';
 import { isPreviewMode } from '@/lib/publicClient';
@@ -97,6 +97,9 @@ export function PublicShell({ title, description, head = 'plain', eyebrow, facts
   // two calendar months need ~672px of container, the 640px form column gave
   // one month and clipped record cards (live).
   const [wizard, setWizard] = useState(false);
+  // Once a wizard asked for the wide column the page keeps it: the thanks after the last step replaced the wizard
+  // and the card jumped back to 640px (live theater build 8, 04.12.2026).
+  const requestColumn = useCallback((wide: boolean) => { if (wide) setWizard(true); }, []);
   const column = wizard ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-[640px]';
   let body: ReactNode;
   if (loading) {
@@ -164,13 +167,13 @@ export function PublicShell({ title, description, head = 'plain', eyebrow, facts
   return (
     <div className="min-h-screen bg-background flex flex-col">
       {preview ? (
-        <div className="sticky top-0 z-50 flex items-center justify-center gap-2 bg-amber-500 px-4 py-1.5 text-center text-xs font-medium text-white">
+        <div className="sticky top-0 z-50 flex items-center justify-center gap-2 bg-warning-strong px-4 py-1.5 text-center text-xs font-medium text-warning-strong-foreground">
           <IconEye size={14} stroke={1.5} className="shrink-0" />
           <span>{t('ps_preview_banner')}</span>
         </div>
       ) : null}
       <main className={`flex-1 w-full ${constrained ? `${column} mx-auto px-4 py-8 sm:py-12` : ''}`}>
-        <PublicColumnContext.Provider value={setWizard}>{body}</PublicColumnContext.Provider>
+        <PublicColumnContext.Provider value={requestColumn}>{body}</PublicColumnContext.Provider>
       </main>
       <footer className="py-4 text-center text-xs text-muted-foreground">
         {t('pf_powered_by_text')}

@@ -43,8 +43,8 @@ export interface IntentLink {
 
 export const INTENTS: IntentLink[] = [
   // <custom:intents>
-  { path: '/intents/buchung-bestaetigen-oder-absagen', label: { de: 'Buchungsanfrage bestätigen oder absagen', en: 'Confirm or cancel booking request' }, icon: IconCalendarCheck, description: 'Die Verwaltung prüft eine offene Buchungsanfrage und bestätigt sie oder sagt sie ab. Eine Absage gibt die Zeit wieder frei.' },
-  { path: '/intents/zahlung-erfassen', label: { de: 'Zahlung erfassen', en: 'Record payment' }, icon: IconCreditCard, description: 'Die Verwaltung setzt den Zahlungsstatus einer bestätigten Buchung auf bezahlt oder erstattet.' },
+  { path: '/intents/buchung-bestaetigen-oder-absagen', label: { de: 'Buchungsanfrage bestätigen oder absagen', en: 'Confirm or cancel booking request' }, icon: IconCalendarCheck, description: { de: 'Die Verwaltung prüft eine offene Buchungsanfrage und bestätigt sie oder sagt sie ab. Eine Absage gibt die Zeit wieder frei.', en: 'Administration reviews an open booking request and confirms or declines it. Declining frees up the time again.' } },
+  { path: '/intents/zahlung-erfassen', label: { de: 'Zahlung erfassen', en: 'Record payment' }, icon: IconCreditCard, description: { de: 'Die Verwaltung setzt den Zahlungsstatus einer bestätigten Buchung auf bezahlt oder erstattet.', en: 'Administration sets the payment status of a confirmed booking to paid or refunded.' } },
   // </custom:intents>
 ];
 
@@ -64,5 +64,5 @@ export const INTENTS_PENDING = false;
  * pulsing "werden erstellt …" in every deployed Phase-1 bundle forever — no
  * code path redeploys Phase 1 without the flag (live 03.09.2026).
  */
-export const INTENTS_PENDING_SINCE: string | null = '2026-12-04T14:24:29+00:00';
+export const INTENTS_PENDING_SINCE: string | null = null;
 export const PENDING_MAX_MINUTES = 30;

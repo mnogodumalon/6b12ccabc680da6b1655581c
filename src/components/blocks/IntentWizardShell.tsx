@@ -38,7 +38,7 @@ import {
   writeJourneyDraft,
 } from '@/lib/journey/draft';
 import { isEmptyValue, isUnfilled, labelOf } from '@/lib/journey/rules';
-import { onWizardStepRequest, setActiveWizardStep, type StepForm } from '@/lib/journey/useStepForm';
+import { onWizardStepRequest, setActiveWizardStep, type StepForm, type SummaryItem } from '@/lib/journey/useStepForm';
 import { FieldErrorSummary } from './FieldErrorSummary';
 
 /**
@@ -184,6 +184,9 @@ interface IntentWizardShellProps {
    *  the route is not public, else `plain` — pages built before this prop
    *  keep their look. */
   surface?: 'card' | 'plain';
+  /** Answers no form holds — the record the visitor picked on a step (the game, the workshop, the
+   *  room) — shown as chips with the forms' answers; it was missing there (fleet 0.0.643, live). */
+  answers?: SummaryItem[];
   children: ReactNode;
 }
 
@@ -246,6 +249,7 @@ export function IntentWizardShell({
   draftKey,
   intro: introProp,
   surface,
+  answers,
   children,
 }: IntentWizardShellProps) {
   // Forms learn a field's step from the step it was filled on (drives "Ändern"
@@ -263,7 +267,8 @@ export function IntentWizardShell({
     Children.forEach(children, child => {
       if (isValidElement(child) && child.type === WizardStep) {
         const p = child.props as WizardStepProps;
-        defs.push({ label: p.label, key: p.key, enabledIf: p.enabledIf, heading: p.heading, description: p.description, needs: p.needs });
+        // the element's key — React never passes `key` into props (React 19 warns on every read of `p.key`)
+        defs.push({ label: p.label, key: child.key ?? undefined, enabledIf: p.enabledIf, heading: p.heading, description: p.description, needs: p.needs });
         nodes.push(p.children ?? null);
       } else if (child !== null && child !== undefined && child !== false) {
         rest.push(child);
@@ -482,8 +487,20 @@ export function IntentWizardShell({
     if (!first) return;
     const urlStep = parseInt(searchParams.get('step') ?? '', 10);
     if (urlStep >= 1 && urlStep <= steps.length && urlStep !== currentStep) {
+      // the same hole rule as the draft: ?step= is a place, not an answer — a ?step=4 left in the URL
+      // by a page that was sent („another“ opens the empty form again) landed on an empty review (V2)
+      // an EMPTY form never starts beyond its first step (nothing was answered that a later step could build on)
+      const anyFilled = (formsRef.current ?? []).some(f => f.keys.some(k => !isUnfilled(f.entity, k, f.values[k])));
+      let target = anyFilled ? urlStep : 1;
+      formsRef.current?.forEach(f => {
+        for (const key of f.keys) {
+          const s = f.stepOf(key);
+          if (s !== undefined && s < target && f.required(key) && isUnfilled(f.entity, key, f.values[key])) target = s;
+        }
+      });
+      if (target === currentStep) return;
       setStarted(true);
-      onStepChange(urlStep);
+      onStepChange(target);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
@@ -622,8 +639,7 @@ export function IntentWizardShell({
     );
   }
 
-  const chips = (forms ?? [])
-    .flatMap(f => f.summary())
+  const chips = [...(answers ?? []), ...(forms ?? []).flatMap(f => f.summary())]
     .filter(r => r.step !== undefined && r.step < currentStep && r.value !== '—');
   const showIntro = Boolean(intro) && ((currentStep === 1 && !started) || introOpen);
   const currentLabel = steps[currentStep - 1]?.label ?? '';
@@ -723,7 +739,7 @@ export function IntentWizardShell({
                     disabled={completed || n > currentStep}
                     aria-current={isCurrent ? 'step' : undefined}
                     aria-label={`${step.label} (${pos}/${total})${isDone ? ` – ${t('wz_step_done')}` : ''}`}
-                    className={`flex flex-col items-center gap-1 min-w-0 rounded-xl px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`flex flex-col items-center gap-1 min-w-11 min-h-11 rounded-xl px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       navigable ? 'cursor-pointer' : 'cursor-default'
                     } disabled:cursor-default`}
                   >
@@ -764,7 +780,7 @@ export function IntentWizardShell({
         </nav>
 
         {chips.length > 0 && !showIntro && !completed && chipSuppressors === 0 && (
-          <div className="flex flex-wrap gap-2" aria-label={t('wz_answers')}>
+          <div className="flex flex-wrap gap-2" aria-label={t('wz_answers')} data-wizard-answers="">
             {chips.map(c => (
               <button
                 key={c.key}

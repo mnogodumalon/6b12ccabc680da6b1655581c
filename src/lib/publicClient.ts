@@ -772,6 +772,12 @@ async function throwSubmitError(res: Response): Promise<never> {
   } catch {
     // not problem JSON
   }
+  // The preview route (FastAPI) wraps the platform's answer as `{ detail: { message, missing_fields } }`;
+  // unwrapped, a preview 400 read as a bare „HTTP 400“ instead of naming the field.
+  if (detail && detail.detail && typeof detail.detail === 'object' && !Array.isArray(detail.detail)) {
+    const inner = detail.detail as Record<string, unknown>;
+    detail = { ...inner, detail: typeof inner.message === 'string' ? inner.message : undefined };
+  }
   if (res.status === 400 && detail) {
     const missing = Array.isArray(detail.missing_fields) ? (detail.missing_fields as string[]) : [];
     const unallowed = ([] as string[]).concat(
@@ -832,11 +838,16 @@ export async function createPublicRecord(
   if (cfg.preview) {
     // A preview submit creates a REAL record — deliberately: a form you
     // cannot send is exactly the half that needs testing. The banner says so.
+    // corpus B3 (fleet 0.0.643, 04.12.2026): on a page with a door per record the reference to the linked
+    // record is the WRITE door's preset — never sent. A preview has no door: it names the linked record and
+    // the server presets the reference the door would (else every preview submit was a 400 „missing tier“)
+    const linked = page.door_per_record && page.link_param && typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get(page.link_param.name) : null;
     const res = await fetch(`${cfg.preview_base}/records`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ app_id: page.app_id, fields }),
+      body: JSON.stringify({ app_id: page.app_id, fields, ...(linked ? { linked } : {}) }),
     });
     if (!res.ok) await throwSubmitError(res);
     return (await res.json()) as PublicRecordResult;

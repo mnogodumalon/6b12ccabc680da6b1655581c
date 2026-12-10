@@ -5,6 +5,8 @@
 // session (and the beta-routing cookie) automatically. Klar resolves the
 // session to the owner's API key server-side; no key handling here.
 
+import { notifyDataChanged } from '@/lib/pageJobs';
+
 const APPGROUP_ID = '6b12ccabc680da6b1655581c';
 const BASE = '/claude/public-pages';
 
@@ -108,7 +110,9 @@ async function patchPage(slug: string, body: Record<string, unknown>): Promise<P
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await readError(res));
-  return res.json();
+  const page = await res.json();
+  notifyDataChanged();
+  return page;
 }
 
 /** The owner's field policy — see the backend's normalize_policy. */
@@ -215,7 +219,9 @@ export async function updatePolicy(slug: string, policy: PagePolicy): Promise<Po
     },
   );
   if (!res.ok) throw new Error(await readError(res));
-  return res.json();
+  const catalog = await res.json();
+  notifyDataChanged();
+  return catalog;
 }
 
 export interface FieldCatalogEntry {

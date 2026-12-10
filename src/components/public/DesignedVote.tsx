@@ -49,7 +49,7 @@ function useWide(): boolean {
   return wide;
 }
 
-export function DesignedVote({ page, design, after }: { page: VotePageModel; design: VoteDesign; after?: ReactNode }) {
+export function DesignedVote({ page, design, before, after }: { page: VotePageModel; design: VoteDesign; before?: ReactNode; after?: ReactNode }) {
   const wide = useWide();
   const v = page.vote;
   if (page.state === 'loading') return <PublicShell loading />;
@@ -376,6 +376,8 @@ export function DesignedVote({ page, design, after }: { page: VotePageModel; des
   return (
     <PublicShell title={page.heading} description={design.lead || page.lead || undefined} head={design.head}
       eyebrow={design.eyebrow || undefined} facts={facts(page, design)} wide={matrixOnWide} below={after}>
+      {/* what the plan puts before the vote stands under the page's head, never above its title (A5b) */}
+      {before ? <div className="mb-6 flex flex-col gap-6" data-page-before="">{before}</div> : null}
       {body}
     </PublicShell>
   );

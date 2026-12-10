@@ -9,7 +9,7 @@ import { checkDoorLink, loadPublicPagesConfig, type PublicPagesConfig } from '@/
 import { PublicShell } from '@/components/PublicShell';
 import { initPublicLocale, tx } from '@/i18n';
 
-const APP_TITLE = 'Dashboard (2 Apps)';
+const APP_TITLE = 'Bürgerhaus Raumvermietung';
 
 // One config read per SPA session is enough for tab titles — the page
 // components below do their own fresh read for the actual content.
@@ -59,8 +59,10 @@ export default function PublicPage() {
     );
   }
 
-  // a page the plan designs (generated workings + design) comes before a bespoke one
-  const Custom = slug ? (DESIGNED_PAGES[slug] ?? PUBLIC_PAGES[slug]) : undefined;
+  // the agent's view of a page (08.12.2026: every public page is drawn like a flow, over its generated hook) comes
+  // first; the generated page stands when there is none (a view whose gates stayed red is unwired). A slug is in
+  // both registries only with a view: before, a lane never wrote a designed page's slug
+  const Custom = slug ? (PUBLIC_PAGES[slug] ?? DESIGNED_PAGES[slug]) : undefined;
   if (Custom) {
     return (
       <Suspense fallback={<PublicShell loading />}>

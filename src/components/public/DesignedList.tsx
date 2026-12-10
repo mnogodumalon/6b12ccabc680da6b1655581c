@@ -27,7 +27,7 @@ import { PublicShell } from '@/components/PublicShell';
 
 /** What a list page hook returns — every generated `use<Page>Page()` of shape `list` fits. */
 export interface ListPageModel {
-  state: 'loading' | 'unavailable' | 'ready';
+  state: 'loading' | 'unavailable' | 'missing-link' | 'ready';
   heading: string;
   lead: string;
   list: PublicListView;
@@ -36,8 +36,17 @@ export interface ListPageModel {
   retry(): void;
 }
 
-export function DesignedList({ page, design, entity, after }: { page: ListPageModel; design: ListDesign; entity: string; after?: ReactNode }) {
+export function DesignedList({ page, design, entity, before, after }: { page: ListPageModel; design: ListDesign; entity: string; before?: ReactNode; after?: ReactNode }) {
   if (page.state === 'loading') return <PublicShell loading />;
+  if (page.state === 'missing-link') {
+    return (
+      <PublicShell>
+        <p className="text-sm" role="alert" data-public-link-invalid="">
+          {tx('Dieser Link ist unvollständig. Bitte öffne den Link, den du bekommen hast.')}
+        </p>
+      </PublicShell>
+    );
+  }
   if (page.state === 'unavailable') {
     return (
       <PublicShell>
@@ -167,6 +176,8 @@ export function DesignedList({ page, design, entity, after }: { page: ListPageMo
     <PublicShell title={page.heading} description={design.lead || page.lead || undefined} head={design.head}
       eyebrow={design.eyebrow || undefined} below={after}>
         <div className="flex flex-col gap-5">
+          {/* what the plan puts before the list stands under the page's head, never above its title (A5b) */}
+          {before}
           {narrow}
           <p className="text-sm text-muted-foreground" aria-live="polite" data-list-count="">
             {records.length === 1 ? tx('1 Eintrag') : tx('{n} Einträge').replace('{n}', String(records.length))}

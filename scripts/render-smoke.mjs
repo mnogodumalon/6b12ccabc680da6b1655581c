@@ -33,6 +33,7 @@ import { join, resolve, dirname } from 'node:path';
 import { execSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { format as formatConsole } from 'node:util';
 
 const ROOT = process.cwd();
 const SURFACE = '_public/surface.json';
@@ -65,12 +66,17 @@ let prepareOnly = false;   // `--prepare`: fetch jsdom once, before the lanes st
 // can be wrong about a right page (retest on 0.0.583: three false alarms in eight builds cost two
 // flows and a whole Phase 2): it is DISPUTED — written to .smoke/disputed.jsonl, the page stays.
 let certainOnly = false;
+// `--transcript` (0.0.684, gold's relay 2): print what the visitor READS on every walked screen — each step, the
+// review, the sent screen, a send that did not go through — and the disputed findings in full, as reading material
+// for the lane that drew the page (check-staging of a public view). It changes no verdict.
+let transcript = false;
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === '--page' && argv[i + 1]) onlySlugs.push(argv[++i]);
   else if (argv[i] === '--staged' && argv[i + 1]) stagedFiles.push(argv[++i]);
   else if (argv[i] === '--keep') keep = true;
   else if (argv[i] === '--prepare') prepareOnly = true;
   else if (argv[i] === '--certain-only') certainOnly = true;
+  else if (argv[i] === '--transcript') transcript = true;
   else if (argv[i] === '--json' && argv[i + 1]) jsonOut = argv[++i];
 }
 
@@ -90,7 +96,19 @@ const CERTAIN = [
   /^talks through the page-wide door/,
   // a designed page draws every input through the form (its ids are the layer's): certain there
   /^step \S+ asks for .+ and shows no input for it$/,
+  // a view over the generated hook whose send stops without a word (V2 on 0.0.671)
+  /^the send stops silently/,
+  /^„another“ opens the empty form on/,
+  // proof in the build (Denys 09.12.2026): a rule the page claims to hold, fed a violating input, let it through
+  /^the rule .+ is not held/,
+  // an entry view drawn as one form over its stepped hook (Denys 08.12.2026: exactly like flows)
+  /^draws the entry as one form where its hook has steps/,
+  // fleet on 0.0.682 (X7): a step of a hook view that shows no input while its own fields are required — „Weiter“
+  // says „complete this step“ about fields drawn nowhere: no made-up record makes or unmakes that dead end
+  /^step \S+ .* is a dead end: it shows no input/,
 ];
+// StepNav's sentence when the step's OWN fields are not complete (a pick that is missing says its own sentence)
+const STEP_INCOMPLETE = /Bitte die Angaben in diesem Schritt vervollständigen|Please complete this step first/;
 function isCertain(msg) { return CERTAIN.some(re => re.test(String(msg))); }
 // the message part of a global error line (`<file>: render-smoke '<slug>': <message>`)
 function messageOf(line) { const m = /render-smoke '[^']*': ([\s\S]*)$/.exec(String(line)); return m ? m[1] : null; }
@@ -109,6 +127,14 @@ function kebab(name) {
 function stagedPage(file) {
   const rel = file.replace(/\\/g, '/').replace(/^\.\//, '');
   const component = rel.split('/').pop().replace(/\.tsx$/, '');
+  // 0.0.684: a staged VIEW of a designed public page (.public-staging/<P>View.tsx) — declared by the generator in
+  // _public/planned.json, walked through the route with its hook as the visitor opens it, before the lane says done
+  if (/View$/.test(component) && (rel.startsWith('.public-staging/') || rel.startsWith('src/pages/public/'))) {
+    const base = component.replace(/View$/, '');
+    const planned = readJson('_public/planned.json');
+    const decl = ((planned && planned.pages) || []).find(p => p && p.component === `designed/${base}`);
+    if (decl) return { ...decl, component, file: rel, internal: false, staged: base };
+  }
   const manifest = readJson('.intents-staging/manifest.json');
   const entry = ((manifest && manifest.flows) || []).find(f => f && (f.file === rel || String(f.file || '').endsWith('/' + component + '.tsx') || f.component === component));
   return { slug: (entry && entry.slug) || kebab(component), component, file: rel, internal: true };
@@ -295,6 +321,33 @@ function writtenKeys(src) {
   return out;
 }
 const planData = readJson('.plan.json');
+// A page drawn over a generated page hook: the generator's drawing (`designed/<P>`) or, since 08.12.2026, the view
+// a lane drew over the same hook (`<P>View`, the plan's `view`) — both fill what the plan gives the hook, both open
+// through the route.
+function hookDrawn(page) {
+  if (/(^|\/)designed\//.test(String(page.component || page.file || ''))) return true;
+  return /View$/.test(String(page.component || ''))
+    && ((planData && planData.public_pages) || []).some(p => p && p.slug === page.slug && p.view);
+}
+// Denys 09.12.2026 (the form follows the task): a view's entry is a FLOW when its hook has a „Prüfen“, several
+// steps or a second record (parent / children / also) — one step without a review is one card. Read from the
+// generated hook and src/config/pages.ts, the same reading as check-public's.
+function hookIsFlow(page) {
+  const base = String(page.component || '').replace(/^designed\//, '').replace(/View$/, '');
+  let src = '';
+  try { src = readFileSync(join(ROOT, 'src', 'lib', 'journey', 'pages', `${base}.ts`), 'utf8'); } catch { return true; }
+  let steps = [];
+  try { steps = JSON.parse((/const STEPS: string\[\]\[\] = (\[[\s\S]*?\]);/.exec(src) || [])[1] || '[]'); } catch { steps = []; }
+  if (/const REVIEW = true\b/.test(src) || steps.length > 1) return true;
+  let block = '';
+  try {
+    const all = readFileSync(join(ROOT, 'src', 'config', 'pages.ts'), 'utf8');
+    const at = all.indexOf(`"slug": "${page.slug}"`);
+    const next = at < 0 ? -1 : all.indexOf('"slug": "', at + 1);
+    block = at < 0 ? '' : all.slice(at, next < 0 ? undefined : next);
+  } catch { /* no pages file */ }
+  return /"role":\s*"(parent|children|also)"/.test(block);
+}
 // custom-block spec, step 3: the fields of the entries a DRAWN custom block owns (it chooses some, the page asks the
 // rest per chosen entry, after the choice) — no control for them before the visitor chose in the block
 function blockOwned(page, doc) {
@@ -351,7 +404,7 @@ function plannedFieldsAll(page) {
     // public-page-design, shape `entry`: a DESIGNED entry page fills the references and keys its plan
     // gives it itself (`.plan.json` → `entry`) — the link's record, the one record it shows, the key
     // and the device code. Several shown records are a choice and keep their control.
-    const entry = pg && pg.entry && /(^|\/)designed\//.test(String(page.component || '')) ? pg.entry : null;
+    const entry = pg && pg.entry && hookDrawn(page) ? pg.entry : null;
     if (entry) {
       // the reference to the shown record is the page's whenever it shows one: ONE record is shown (also
       // when a slot, a capacity or a stock leaves one), several are a choice whose group carries the key
@@ -813,14 +866,17 @@ function optionParentKeys(entity) {
   }
   return keys;
 }
-// The reference fields of `entity` that TAKE their target once — a designed entry page's slot (the plan's
-// blocking `unique` on that reference; `.plan.json` → public_pages[].entry.choices, a shown record taken once).
+// The reference fields of `entity` that TAKE their target — a designed entry page's slot (the plan's blocking
+// `unique` on that reference) or capacity (`.plan.json` → public_pages[].entry.choices, a shown record taken).
 function slotKeys(entity) {
   const out = [];
   for (const pg of (planData && planData.public_pages) || []) {
     const e = pg && pg.entry;
     for (const c of (e && e.entity === entity && e.choices) || []) {
-      const k = c && c.source && c.source.kind === 'shown' && c.max && c.max.each === 1 && c.taken ? c.taken.keys[0] : null;
+      // a CAPACITY too (corpus G5, 04.12.2026): made-up registrations of 10, 20, … persons on the first event filled
+      // its 10 places, and the page rightly offered nothing — the takers go to the last record like a slot's
+      const k = c && c.source && c.source.kind === 'shown' && c.max && (c.max.each === 1 || c.max.stock) && c.taken
+        ? c.taken.keys[0] || c.taken.per : null;
       if (k && !out.includes(k)) out.push(k);
     }
   }
@@ -1418,6 +1474,10 @@ function installDom(slug, onJsdomError, internal = false, query = '', hashPath =
     if (d && ('value' in d || d.get)) mirror(k);
   }
   for (const k of ['localStorage', 'sessionStorage', 'location', 'history', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) mirror(k);
+  // Node ships its own Event/CustomEvent/EventTarget, so the loop above kept them: a page that builds an event
+  // with the global constructor and dispatches it on a DOM node (Radix's Checkbox bubbles a `new Event('click')`)
+  // threw „parameter 1 is not of type 'Event'“ — a harness fault reported as the page's (fleet 0.0.641, 04.12.2026).
+  for (const k of ['Event', 'CustomEvent', 'EventTarget', 'MessageEvent']) if (win[k]) mirror(k);
   // EventTarget members live on the prototype, not on the instance — Sentry
   // and friends call `globalThis.addEventListener('pagehide', …)` directly.
   for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
@@ -1437,6 +1497,19 @@ function installDom(slug, onJsdomError, internal = false, query = '', hashPath =
 }
 
 // ── 6. Bundle one page with esbuild ───────────────────────────────────────────
+// a staged view stands in for its page wherever the route would load it: the designed drawing's lazy import and
+// a view the registry already names (a page job editing it)
+function stagedPlugin(page) {
+  return {
+    name: 'render-smoke-staged-view',
+    setup(build) {
+      if (!page.staged) return;
+      const filter = new RegExp(`(^|/)pages/public/(designed/${page.staged}|${page.staged}View)(\\.tsx)?$`);
+      build.onResolve({ filter }, () => ({ path: resolve(ROOT, page.file) }));
+    },
+  };
+}
+
 function aliasPlugin() {
   let extra = {};
   try { extra = JSON.parse(process.env.RENDER_SMOKE_ALIASES || '{}'); } catch { extra = {}; }
@@ -1460,7 +1533,7 @@ async function bundlePage(page) {
   // A DESIGNED public page is walked through the route a visitor opens — `PublicPage` (title, the
   // door gate, the registry), never mounted bare: the gate unmounted the page on every step's
   // `?step=` (0.0.565–0.0.628, live 03.12.2026) and every walk that mounted the page bare stayed green.
-  const throughRoute = !page.internal && /(^|\/)designed\//.test(String(page.component || page.file || ''))
+  const throughRoute = !page.internal && hookDrawn(page)
     && existsSync(join(ROOT, 'src/pages/public/PublicPage.tsx'));
   writeFileSync(entry, (throughRoute ? [
     "import React from 'react';",
@@ -1490,7 +1563,7 @@ async function bundlePage(page) {
     jsxDev: false,
     sourcemap: 'inline',
     alias: { '@': resolve(ROOT, 'src') },
-    plugins: [aliasPlugin()],
+    plugins: [stagedPlugin(page), aliasPlugin()],
     loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.jpeg': 'dataurl', '.gif': 'dataurl', '.webp': 'dataurl', '.woff': 'empty', '.woff2': 'empty' },
     define: {
       'process.env.NODE_ENV': '"development"',
@@ -1512,6 +1585,19 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 function text(el) {
   return (el && el.textContent || '').replace(/\s+/g, ' ').trim();
 }
+// `--transcript`: the same text, each piece the visitor sees apart („Zweck · Bank · Titel *“) — for the lane to read,
+// never for a check (the checks keep `text`)
+function said(el) {
+  if (!el) return '';
+  const parts = [];
+  const walker = el.ownerDocument.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = n.textContent.replace(/\s+/g, ' ').trim();
+    if (t) parts.push(t);
+  }
+  return parts.join(' · ').slice(0, 900);
+}
+function readOf(el) { return transcript ? { read: said(el) } : {}; }
 
 function visible(el) {
   // jsdom has no layout: "visible" means attached and not hidden by attribute.
@@ -2051,9 +2137,78 @@ function storageOf(dom) {
   return out;
 }
 
+// the entry spec of a hook-drawn page (the plan's `entry`), else null
+function entryOf(page) {
+  const pg = ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug);
+  return pg && pg.entry && hookDrawn(page) ? pg.entry : null;
+}
+
+// a value as list and form both say it: a reference by its id, a time to the minute, a lookup by its key
+function proofNorm(v) {
+  if (Array.isArray(v)) return v.map(proofNorm);
+  if (v && typeof v === 'object') return proofNorm(v.key ?? v.url ?? '');
+  const t = String(v ?? '').trim();
+  const id = /([0-9a-f]{24})\/?$/.exec(t);
+  return id ? id[1] : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t) ? t.slice(0, 16) : t.toLowerCase();
+}
+const proofHas = (v, want) => [].concat(proofNorm(v)).includes(proofNorm(want));
+
+// proof in the build: what was sent keeps the page's narrowing rules — the shown record holds the visitor's
+// answers (`subject.answers`), a choice narrowed by another belongs to it (`source.narrow`)
+function proveRelations(ent, log, pageReport, fail, page) {
+  if (!ent) return;
+  const made = log.created.find(c => entityByAppId(c.app_id) === ent.entity);
+  if (!made) return;
+  const sent = made.fields || {};
+  const fieldsOf = (entity, v) => { const id = proofNorm(v); const r = id && recordsFor(entity)[id]; return r ? r.fields || {} : null; };
+  const S = ent.subject;
+  for (const a of (S && S.answers) || []) {
+    const rec = ent.shownRef ? fieldsOf(S.entity, sent[ent.shownRef]) : null;
+    if (!rec) continue;
+    const held = proofHas(rec[a.field], sent[a.answer]);
+    (pageReport.proofs ??= []).push({ rule: `answer:${a.field}=${a.answer}`, held });
+    if (!held) { fail(`the rule „${S.entity} by the answer ${a.answer}“ is not held: the sent record does not match the answer`); pageReport.result = 'rule-not-held'; return; }
+  }
+  for (const c of ent.choices || []) {
+    const n = c && c.source && c.source.narrow;
+    if (!n || !c.on || c.on.part !== 'main' || sent[c.on.field] == null || sent[c.on.field] === '') continue;
+    const rec = fieldsOf(c.source.entity, sent[c.on.field]);
+    const parent = n.on === 'subject' ? sent[ent.shownRef] : sent[n.on];
+    if (!rec || parent == null) continue;
+    const held = proofHas(rec[n.via], parent);
+    (pageReport.proofs ??= []).push({ rule: `narrow:${c.on.field}`, held });
+    if (!held) { fail(`the rule „${c.on.field} belongs to ${n.on}“ is not held: the sent ${c.on.field} belongs to another`); pageReport.result = 'rule-not-held'; return; }
+  }
+  // a display list narrowed by the visitor's choice (`answer:<field>` on its reference): at the review it showed
+  // EXACTLY the rows of the chosen record — none of another, none missing
+  const pg = page ? ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug) : null;
+  // a list that is the source of a choice (narrowed by an answer, 0.0.675) is proven as `answer:`, not here
+  const picked = new Set([...((ent && ent.fields) || []).map(f => f && f.pick && f.pick.entity),
+    ent && ent.subject && ent.subject.entity].filter(Boolean));
+  for (const lst of (pg && pg.lists) || []) {
+    if (!lst || picked.has(lst.entity)) continue;
+    const conds = ((lst && lst.filter && lst.filter.conditions) || []).filter(c => c && String(c.value || '').startsWith('answer:'));
+    const shown = (pageReport.displayRows || {})[lst && lst.entity];
+    if (conds.length !== 1) continue;
+    const { field: via } = conds[0];
+    const chosen = sent[String(conds[0].value).slice(7)];
+    if (chosen == null || chosen === '') continue;
+    if (!shown) {
+      // V2 on 0.0.678: the view left the list out — the visitor picked a date without seeing the teacher's times
+      (pageReport.proofs ??= []).push({ rule: `display:${lst.entity}`, held: false, shown: null });
+      fail(`the rule „${lst.entity} of the chosen ${String(conds[0].value).slice(7)}“ is not held: the page does not show the list (no [data-display="${lst.entity}"])`);
+      pageReport.result = 'rule-not-held'; return;
+    }
+    const want = Object.entries(recordsFor(lst.entity)).filter(([, r]) => proofHas((r.fields || {})[via], chosen)).map(([id]) => id).sort();
+    const held = JSON.stringify([...shown].sort()) === JSON.stringify(want);
+    (pageReport.proofs ??= []).push({ rule: `display:${lst.entity}`, held, shown: shown.length, want: want.length });
+    if (!held) { fail(`the rule „${lst.entity} of the chosen ${String(conds[0].value).slice(7)}“ is not held: the list showed ${shown.length} rows, ${want.length} belong to the choice`); pageReport.result = 'rule-not-held'; return; }
+  }
+}
+
 async function entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, storage) {
   const pg = ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug);
-  const entry = pg && pg.entry && /(^|\/)designed\//.test(String(page.component || '')) ? pg.entry : null;
+  const entry = pg && pg.entry && hookDrawn(page) ? pg.entry : null;
   if (!entry) return true;
   const open = async () => {
     const dom = installDom(page.slug, () => {}, false, linkQuery);
@@ -2087,7 +2242,8 @@ async function entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchIm
       }
     } finally { w.close(); }
   }
-  if (entry.subject && entry.shownRef) {
+  // a shown record that IS the linked one (`self`, corpus G1/G5) cannot move — another record is another link
+  if (entry.subject && entry.shownRef && !entry.subject.self) {
     const last = log.created[log.created.length - 1];
     const sid = last && idOf(last.fields && last.fields[entry.shownRef]);
     const recs = recordsFor(entry.subject.entity);
@@ -2120,11 +2276,16 @@ async function entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchIm
 // links every open error to its input (`#<field id>`, the form's own ids — a range pair links to
 // its picker). A link that lands on nothing visible is a step asking for what it does not show —
 // the visitor reads the message and finds no place to answer it.
+// A message's input is SHOWN when its link leads to a visible control, or to a visible group holding one (a choice
+// group, the range picker). Live V2 on 0.0.670: a custom block carried the field's id on an empty box („Keine freien
+// Termine …“) — the link found a visible element, the walk called the dead end disputed, and it shipped.
+const ANSWERABLE = 'input:not([type="hidden"]), select, textarea, button, [role="radio"], [role="checkbox"], [role="combobox"], [role="option"], [data-block-value]';
 function hiddenAsks(doc) {
   return Array.from(doc.querySelectorAll('[data-journey-error-summary] a[href^="#"]')).filter(visible).filter(a => {
     const id = decodeURIComponent(a.getAttribute('href').slice(1));
     const el = id && doc.getElementById(id);
-    return !el || !visible(el);
+    if (!el || !visible(el)) return true;
+    return !el.matches(ANSWERABLE) && !Array.from(el.querySelectorAll(ANSWERABLE)).some(visible);
   }).map(a => text(a)).filter(Boolean);
 }
 
@@ -2187,7 +2348,9 @@ async function smokePage(page) {
   // or act() warning is dev noise. Only error signatures count.
   const looksLikeError = (line) => /(TypeError|ReferenceError|RangeError|SyntaxError|Uncaught|Minified React error|Objects are not valid as a React child|The above error occurred|error boundary|Maximum update depth|Rendered (more|fewer) hooks)/i.test(line);
   console.error = (...args) => {
-    const line = args.map(a => (a && a.stack) || (typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(' ');
+    // React 19 logs a caught error as console.error('%o\n\n%s\n\n%s\n', error, …): the bare format string made the
+    // finding „logs a runtime error: %o  %s“ — unreadable (fleet 0.0.641, 04.12.2026). Substitute like the console does.
+    const line = formatConsole(...args.map(a => (a && a.stack) || a));
     const short = line.split('\n').slice(0, 3).join(' ').slice(0, 500);
     if (looksLikeError(line)) runtimeErrors.push(short); else consoleNoise.push(short);
   };
@@ -2266,7 +2429,7 @@ async function smokePage(page) {
     // shows that name shows it once per record (one row per submission), never once for all.
     // A DESIGNED page (public-page-design) groups in its generated hook (`useOptionVote`, proven
     // there) and may show a name wherever its design puts it — next to every option it said yes to.
-    if (!page.internal && !/(^|\/)designed\//.test(String(page.component || ''))) {
+    if (!page.internal && !hookDrawn(page)) {
       const shown = text(doc.body);
       for (const [entity, values] of Object.entries(twinNames)) {
         if (providedRecords[entity] && Object.keys(providedRecords[entity]).length) continue;   // real records: no twins
@@ -2291,8 +2454,17 @@ async function smokePage(page) {
       }
     }
 
-    const designedPage = /(^|\/)designed\//.test(String(page.component || ''));
+    const designedPage = hookDrawn(page);
     const isWizard = Boolean(doc.querySelector('[aria-current="step"], [data-journey-next], [data-journey-summary]'));
+    // Denys 08.12.2026 (V2 on 0.0.671): a VIEW over an entry hook whose hook is a flow (a „Prüfen“, several steps, a
+    // second record — `hookIsFlow`, since 09.12.) drawn as one flat form is certain red; one card is a card
+    const entryPlan = ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug);
+    if (!isWizard && /View$/.test(String(page.component || '')) && hookDrawn(page) && entryPlan && entryPlan.entry
+        && hookIsFlow(page) && Array.from(doc.querySelectorAll('form, [data-journey-confirm]')).some(visible)) {
+      fail('draws the entry as one form where its hook has steps — draw it like a flow page: <IntentWizardShell> with one <WizardStep> per page.entry.wizard.steps, <StepNav onNext={wizard.check}>, the „Prüfen“ step with <SummaryStep> whose confirm is page.entry.send(), then the sent screen');
+      pageReport.result = 'view-not-stepped';
+      return pageReport;
+    }
     if (!isWizard) {
       // A landing page or a one-screen form: rendered without a crash, with
       // content — that is the whole test for it.
@@ -2381,7 +2553,7 @@ async function smokePage(page) {
           const before = log.created.length;
           click(sendBtn);
           await settle(doc, fetchImpl, CONFIRM_MS);
-          pageReport.steps.push({ step: 1, label: 'send', actions: filled, text: text(doc.body).slice(0, 200) });
+          pageReport.steps.push({ step: 1, label: 'send', actions: filled, text: text(doc.body).slice(0, 200), ...readOf(doc.body) });
           if ((log.consent || []).length) {
             fail(`sends personal data without consent: ${log.consent[0]}`);
             pageReport.result = 'consent-leak';
@@ -2389,7 +2561,7 @@ async function smokePage(page) {
           }
           if (log.created.length > before) {
             pageReport.result = 'success'; if (!noteDisplays(doc)) pageReport.result = 'display-empty';
-            pageReport.steps.push({ step: 'success', text: text(doc.querySelector('[data-journey-success]') || doc.body).slice(0, 300) });
+            pageReport.steps.push({ step: 'success', text: text(doc.querySelector('[data-journey-success]') || doc.body).slice(0, 300), ...readOf(doc.querySelector('[data-journey-success]') || doc.body) });
             // R29 (EF-61, Denys on Kontrollbau 13: „wieso kann ich direkt nochmal abstimmen? So
             // kann ich 5-mal nacheinander abstimmen und es nicht mal merken.“): after a successful
             // send the form is GONE — a closing state takes its place; another entry is a
@@ -2407,6 +2579,14 @@ async function smokePage(page) {
             return pageReport;
           }
           const problems = alertsIn(doc);
+          // V2 on 0.0.671: a view over the generated hook whose send stops and says nothing — the hook names
+          // every stop (a field's error, `blocked`, the send's error); silence is the view not drawing it,
+          // whatever the example records were: certain
+          if (!problems.length && hookDrawn(page)) {
+            fail(`the send stops silently — no record was created and no message appears: the page draws neither the field errors nor page.entry.blocked / submit.error, or not the choice the send needs (filled: ${filled.join(', ').slice(0, 200) || 'nothing'})`);
+            pageReport.result = 'send-silent';
+            return pageReport;
+          }
           fail(`the form cannot be sent with example input — no record was created${problems.length ? `: ${problems.join(' / ').slice(0, 300)}` : ' and no message appears'} (filled: ${filled.join(', ').slice(0, 200) || 'nothing'})`);
           pageReport.result = 'send-failed';
           return pageReport;
@@ -2448,8 +2628,13 @@ async function smokePage(page) {
         return pageReport;
       }
       if (doc.querySelector('[data-journey-success]')) {
+        if ((log.consent || []).length) {
+          fail(`sends personal data without consent: ${log.consent[0]} — the e-mail must not be sent without the tick`);
+          pageReport.result = 'consent-leak';
+          return pageReport;
+        }
         pageReport.result = 'success'; if (!noteDisplays(doc)) pageReport.result = 'display-empty';
-        pageReport.steps.push({ step: 'success', text: text(doc.querySelector('[data-journey-success]')).slice(0, 300) });
+        pageReport.steps.push({ step: 'success', text: text(doc.querySelector('[data-journey-success]')).slice(0, 300), ...readOf(doc.querySelector('[data-journey-success]')) });
         if (designedPage && !page.internal) {
           // a designed entry page in steps: the same closing checks as its one-card form (R29, R30/R31)
           const stillOpen = Array.from(doc.querySelectorAll('form button[type="submit"], [data-journey-confirm], [data-journey-next]'))
@@ -2459,7 +2644,34 @@ async function smokePage(page) {
             pageReport.result = 'form-still-open';
             return pageReport;
           }
-          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, storageOf(dom))) return pageReport;
+          const sentStorage = storageOf(dom);     // the sent state as a reload finds it — before „another“ forgets it
+          // „another“ opens the EMPTY form at its first step — V2 on 0.0.675 landed on an empty „Prüfen“ (the shell
+          // read the ?step= the send left in the URL), whose send could only list what was missing
+          const again = Array.from(doc.querySelectorAll('[data-journey-again]')).find(visible);
+          if (again) {
+            click(again);
+            await settle(doc, fetchImpl);
+            const at = currentStep(doc);
+            const review = doc.querySelector('[data-journey-summary]');
+            pageReport.steps.push({ step: 'again', at, review: Boolean(review), text: text(doc.body).slice(0, 160) });
+            if (review || (typeof at === 'number' && at > 1)) {
+              fail(`„another“ opens the empty form on ${review ? 'the review' : `step ${at}`} instead of its first step — the visitor faces an empty „Prüfen“; the step the last send ended on must not survive it`);
+              pageReport.result = 'again-not-fresh';
+              return pageReport;
+            }
+          }
+          const ent = entryOf(page);
+          proveRelations(ent, log, pageReport, fail, page);
+          if (pageReport.result === 'rule-not-held') return pageReport;
+          // proof in the build: the record just sent now TAKES its value — the same input sent again must be
+          // refused. Walked on THIS document before the reload walk (which tears the document's globals down).
+          const taken = ((ent && ent.fields) || []).filter(f => f.taken).map(f => f.key);
+          if (again && taken.length) {
+            pageReport.proving = { rule: `taken:${taken.join('+')}`, created: log.created.length, storage: sentStorage };
+            lastStep = -1; stuckRounds = 0; enteringStep = 1;
+            continue;
+          }
+          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, sentStorage)) return pageReport;
         }
         await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
         await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
@@ -2468,7 +2680,14 @@ async function smokePage(page) {
       const summary = doc.querySelector('[data-journey-summary]');
       if (summary) {
         const confirm = summary.querySelector('[data-journey-confirm]');
-        pageReport.steps.push({ step: 'summary', text: text(summary).slice(0, 400) });
+        pageReport.steps.push({ step: 'summary', text: text(summary).slice(0, 400), ...readOf(summary) });
+        // the display lists as the visitor sees them with every choice made — proven against what is sent
+        if (!pageReport.proving) {
+          pageReport.displayRows = Object.fromEntries(Array.from(doc.querySelectorAll('[data-display]')).map(b =>
+            [b.getAttribute('data-display'), Array.from(b.querySelectorAll('[data-display-row]')).map(r => r.getAttribute('data-display-row'))]));
+        }
+        // with „Prüfen“ the page's computed values stand above the confirm — read them there too
+        { const pv = doc.querySelector('[data-entry-preview]'); if (pv) pageReport.preview = text(pv); }
         if (!confirm) { fail('summary without a confirm button'); pageReport.result = 'summary-no-confirm'; return pageReport; }
         {
           const planned = plannedFields(page, doc);
@@ -2490,7 +2709,25 @@ async function smokePage(page) {
         enteringStep = 'success';
         click(confirm);
         await settle(doc, fetchImpl, CONFIRM_MS);
+        if (pageReport.proving) {
+          const p = pageReport.proving;
+          delete pageReport.proving;
+          const held = log.created.length === p.created && !doc.querySelector('[data-journey-success]');
+          (pageReport.proofs ??= []).push({ rule: p.rule, input: 'the same input again', held, said: alertsIn(doc).join(' / ').slice(0, 200) });
+          if (!held) {
+            fail(`the rule „${p.rule.slice(6)} once“ is not held: the same input was sent a second time`);
+            pageReport.result = 'rule-not-held';
+            return pageReport;
+          }
+          pageReport.result = 'success';
+          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, p.storage)) return pageReport;
+          await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          return pageReport;
+        }
         if (doc.querySelector('[data-journey-success]')) continue;
+        // what the page says after a refused confirm (what is saved, what is not) belongs to the report
+        pageReport.steps.push({ step: 'confirm', text: text(doc.body).slice(0, 400), ...readOf(doc.body) });
         const problems = alertsIn(doc);
         if (problems.length) { fail(`confirm failed: ${problems.join(' / ').slice(0, 300)}`); pageReport.result = 'confirm-failed'; return pageReport; }
         if (crashed()) continue;
@@ -2518,7 +2755,22 @@ async function smokePage(page) {
         }
       }
       const reading = !hasControls(region) && showsRecord(region);
-      if (!hasControls(region) && !reading) {
+      const hollow = !hasControls(region) && !reading;      // judged BEFORE „Weiter“ is pressed below
+      if (hollow && hookDrawn(page)) {
+        const next = Array.from(doc.querySelectorAll('[data-journey-next]')).find(visible);
+        if (next) {
+          click(next);
+          await settle(doc, fetchImpl, 1500);
+          const said = currentStep(doc) === step ? alertsIn(doc).find(a => STEP_INCOMPLETE.test(a)) : null;
+          if (said) {
+            fail(`step ${step} "${label}" is a dead end: it shows no input and „Weiter“ says „${said.slice(0, 120)}“ — the step's fields are drawn nowhere; draw each step with the form its kind names (page.entry.wizard.kinds: 'parent' → page.entry.parent.form, 'children'/'also' → their lists, 'main' → page.entry.form)`);
+            pageReport.result = 'dead-end';
+            pageReport.steps.push({ step, label, text: stepText.slice(0, 300) });
+            return pageReport;
+          }
+        }
+      }
+      if (hollow) {
         fail(`step ${step} "${label}" shows a heading and nothing else — no control, card, summary or content (a step that only SHOWS the picked record passes when it renders that record) — visible: ${JSON.stringify(stepText.slice(0, 200))}`);
         pageReport.result = 'empty-step';
         return pageReport;
@@ -2544,7 +2796,12 @@ async function smokePage(page) {
       // A combobox opened above: take its first option now that it rendered.
       const option = Array.from(doc.querySelectorAll('[role="option"]')).find(visible);
       if (option) { click(option); actions.push(`option ${text(option).slice(0, 30)}`); await settle(doc, fetchImpl, 1500); }
-      pageReport.steps.push({ step, label, actions, text: stepText.slice(0, 300) });
+      // the answer chips above the step (the record picked earlier among them) — outside the step's region
+      const chipsEl = doc.querySelector('[data-wizard-answers]');
+      // A2c: the taken periods of a booking by the hour stand in the step that asks for the dates
+      const busyEl = region.querySelector('[data-entry-busy]');
+      pageReport.steps.push({ step, label, actions, text: stepText.slice(0, 300), ...readOf(region), ...(chipsEl ? { answers: text(chipsEl).slice(0, 300) } : {}),
+                              ...(busyEl ? { busy: true } : {}) });
 
       // A single pick on a step without StepNav moves on by itself (the layer
       // owns that step change): the example input already left the step.
@@ -2557,11 +2814,98 @@ async function smokePage(page) {
       // the last step of a form in steps sends itself (no review): press its send button once
       const sendHere = next ? null : Array.from(region.querySelectorAll('[data-journey-confirm], form button[type="submit"]'))
         .filter(visible).find(b => !b.closest('[data-journey-summary]') && !b.disabled);
+      if (!next && !sendHere) {
+        warn(`step ${step} "${label}" has no StepNav "Weiter" and no pick that moves on — the smoke cannot walk further`);
+        pageReport.result = 'no-next';
+        return pageReport;
+      }
+      // the control that leaves this step: „Weiter“, or — on the last step of a form without „Prüfen“ and on one card
+      // (09.12.2026) — the send itself; the proofs below press it the same way (a card must not lose them)
+      const advance = next || sendHere;
+      if (next && next.disabled) {
+        // A disabled next is a validation gate the example input did not satisfy.
+        warn(`step ${step} "${label}": "Weiter" stays disabled after example input (${actions.join(', ') || 'nothing to fill'})`);
+        pageReport.result = 'blocked';
+        return pageReport;
+      }
+      // proof in the build: a date window the page holds (`window`) refuses a date outside it on this step
+      {
+        const ent = entryOf(page);
+        for (const f of (ent && ent.fields) || []) {
+          const w = f.window;
+          if (!w || (pageReport.proofs || []).some(x => x.rule === `window:${f.key}`)) continue;
+          const el = Array.from(region.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(visible)
+            .find(i => [i.id, i.getAttribute('name')].some(n => n && (n === f.key || n.endsWith(`-${f.key}`))));
+          if (!el || !el.value) continue;
+          const orig = el.value;
+          const day = w.earliestHours != null ? isoDate(-1) : isoDate((w.latestDays || 0) + 30);
+          setNativeValue(el, el.type === 'date' ? day : `${day}T10:30`);
+          await settle(doc, fetchImpl);
+          const before = log.created.length;
+          click(advance);
+          await settle(doc, fetchImpl);
+          const refused = currentStep(doc) === step && !doc.querySelector('[data-journey-summary], [data-journey-success]') && log.created.length === before;
+          (pageReport.proofs ??= []).push({ rule: `window:${f.key}`, input: el.value, held: refused });
+          if (!refused) {
+            fail(`the rule „${f.key} within its window“ is not held: ${el.value} was taken on step ${step}`);
+            pageReport.result = 'rule-not-held';
+            return pageReport;
+          }
+          setNativeValue(el, orig);
+          await settle(doc, fetchImpl);
+        }
+      }
+      // EF-32 in steps (0.0.675: every entry page has steps): the consent probe runs on the step that shows the box —
+      // „Weiter“ without the tick; a step that lets it pass takes the walk on unticked, and the send must carry no e-mail
+      const pgConsent = !page.internal && planData ? (planData.public_pages || []).find(p => p && p.slug === page.slug) : null;
+      if (pgConsent && !pageReport.consentProbed && (pgConsent.creates || []).some(c => consentPair(c.entity))) {
+        const ticked = Array.from(region.querySelectorAll('input[type="checkbox"], [role="checkbox"]')).filter(visible).filter(el => {
+          const id = el.getAttribute('id');
+          const label = (id && doc.querySelector(`label[for="${id}"]`)) || el.closest('label') || el.parentElement;
+          return CONSENT_RE.test(`${id || ''} ${el.getAttribute('name') || ''} ${el.getAttribute('aria-label') || ''} ${text(label)}`)
+            && (el.getAttribute('aria-checked') === 'true' || el.checked === true);
+        });
+        if (ticked.length) {
+          pageReport.consentProbed = true;
+          for (const b of ticked) click(b);
+          await settle(doc, fetchImpl);
+          const beforeNeg = log.created.length;
+          click(advance);
+          await settle(doc, fetchImpl);
+          const moved = currentStep(doc) !== step || Boolean(doc.querySelector('[data-journey-summary], [data-journey-success]'));
+          pageReport.steps.push({ step: 'consent-off', created: log.created.length - beforeNeg, moved, text: text(doc.body).slice(0, 160) });
+          if (moved) { lastStep = step; stuckRounds = 0; enteringStep = currentStep(doc); continue; }
+          for (const b of ticked) click(b);
+          await settle(doc, fetchImpl);
+        }
+      }
       if (sendHere) {
         enteringStep = 'success';
+        // without „Prüfen“ the last step is where every choice is made: the display lists as the visitor sees them
+        // there are what is proven against the sent record (with a review, the summary does it)
+        if (!pageReport.proving) {
+          pageReport.displayRows = Object.fromEntries(Array.from(doc.querySelectorAll('[data-display]')).map(b =>
+            [b.getAttribute('data-display'), Array.from(b.querySelectorAll('[data-display-row]')).map(r => r.getAttribute('data-display-row'))]));
+        }
         click(sendHere);
         await settle(doc, fetchImpl, CONFIRM_MS);
+        if (pageReport.proving && !crashed()) {
+          // the same input again, sent where the page sends (one card, or the last step without „Prüfen“) — as the
+          // review's confirm proves it: refused means nothing created and no success screen
+          const p = pageReport.proving;
+          delete pageReport.proving;
+          const held = log.created.length === p.created && !doc.querySelector('[data-journey-success]');
+          (pageReport.proofs ??= []).push({ rule: p.rule, input: 'the same input again', held, said: alertsIn(doc).join(' / ').slice(0, 200), at: step });
+          if (!held) { fail(`the rule „${p.rule.slice(6)} once“ is not held: the same input was sent a second time`); pageReport.result = 'rule-not-held'; return pageReport; }
+          pageReport.result = 'success';
+          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, p.storage)) return pageReport;
+          await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          return pageReport;
+        }
         if (crashed() || doc.querySelector('[data-journey-success]')) continue;
+        // what the page says after a send that did not go through — the same record a review's confirm leaves
+        pageReport.steps.push({ step: 'confirm', text: text(doc.body).slice(0, 400), ...readOf(doc.body) });
         const hidden = hiddenAsks(doc);
         if (hidden.length) { failHidden(currentStep(doc), hidden[0]); return pageReport; }
         if (currentStep(doc) !== step && stuckRounds < 2) {
@@ -2572,17 +2916,6 @@ async function smokePage(page) {
         const problems = alertsIn(doc);
         fail(`the last step cannot be sent with example input — no record was created${problems.length ? `: ${problems.join(' / ').slice(0, 300)}` : ' and no message appears'}`);
         pageReport.result = 'send-failed';
-        return pageReport;
-      }
-      if (!next) {
-        warn(`step ${step} "${label}" has no StepNav "Weiter" and no pick that moves on — the smoke cannot walk further`);
-        pageReport.result = 'no-next';
-        return pageReport;
-      }
-      if (next.disabled) {
-        // A disabled next is a validation gate the example input did not satisfy.
-        warn(`step ${step} "${label}": "Weiter" stays disabled after example input (${actions.join(', ') || 'nothing to fill'})`);
-        pageReport.result = 'blocked';
         return pageReport;
       }
       const before = doc.body.innerHTML;
@@ -2605,6 +2938,19 @@ async function smokePage(page) {
         stuckRounds++;
         if (stuckRounds >= 2) { fail(`"Weiter" on step ${step} "${label}" leads nowhere: the step stays, no message appears`); pageReport.result = 'next-dead'; return pageReport; }
         continue;
+      }
+      if (pageReport.proving && problems.some(t => /vergeben|already taken/i.test(t))) {
+        // 0.0.679: the step that asks the taken value refuses it — held there, before the visitor fills the rest
+        const p = pageReport.proving;
+        delete pageReport.proving;
+        const held = log.created.length === p.created;
+        (pageReport.proofs ??= []).push({ rule: p.rule, input: 'the same input again', held, said: problems.join(' / ').slice(0, 200), at: step });
+        if (!held) { fail(`the rule „${p.rule.slice(6)} once“ is not held: the same input was sent a second time`); pageReport.result = 'rule-not-held'; return pageReport; }
+        pageReport.result = 'success';
+        if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, p.storage)) return pageReport;
+        await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+        await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+        return pageReport;
       }
       // Blocked with a reason: the page told the visitor what is missing — fill once more, then stop.
       // A message whose input this step does not show can never be answered here: red at once.
@@ -2883,7 +3229,8 @@ if (certainOnly) {
     const msg = messageOf(errors[k]);
     if (msg !== null && !isCertain(msg)) errors.splice(k, 1);
   }
-  try {
+  // a lane's reading walk (`--transcript`) is not a verdict of the page: nothing is noted for the report
+  if (!transcript) try {
     mkdirSync(join(ROOT, SMOKE_DIR), { recursive: true });
     appendFileSync(join(ROOT, SMOKE_DIR, 'disputed.jsonl'), lines.map(l => l + '\n').join(''));
   } catch { /* the verdict stands without the note */ }
@@ -2892,9 +3239,29 @@ if (certainOnly) {
   if (disputedCount) console.log(`render-smoke: ${disputedCount} disputed finding(s) kept for review in ${SMOKE_DIR}/disputed.jsonl — not a failure`);
 }
 
+if (transcript) {
+  for (const r of report) {
+    console.log(`render-smoke: what the visitor reads on ${r.slug} (example records, the page as built):`);
+    for (const st of r.steps || []) {
+      // the screens a visitor walks; the smoke's own probes (reload, a moved record, a dead link …) are not reading
+      if (typeof st.step !== 'number' && !['summary', 'confirm', 'success', 'dead-link', 'closed'].includes(st.step)) continue;
+      const shown = String(st.read || st.text || '').replace(/\s+/g, ' ').trim();
+      if (!shown) continue;
+      const where = typeof st.step === 'number' ? `step ${st.step}${st.label ? ` „${st.label}“` : ''}` : String(st.step);
+      console.log(`  [${where}] ${shown}`);
+    }
+    for (const d of r.disputed || []) console.log(`  worth a look (not a failure): ${d}`);
+    for (const w of r.warnings || []) console.log(`  worth a look (not a failure): ${w}`);
+  }
+}
+
 for (const w of warnings) console.log(`WARN: ${w}`);
 if (errors.length > 0) {
   for (const e of errors) console.error(`ERROR: ${e}`);
   process.exit(1);
 }
 console.log(`render-smoke: OK (${pages.length} page${pages.length === 1 ? '' : 's'}, ${secs(tStart)}s)`);
+// the verdict is said — end here. Without it node ran on until every timer of the walks' jsdom windows had fired; one
+// threw into React after the verdict and the band's tail read „Consider adding an error boundary …“ instead of the
+// OK line (fleet on 0.0.682: 10 of 23 builds, every one walked to its end)
+process.exit(0);

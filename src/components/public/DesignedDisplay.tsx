@@ -6,37 +6,52 @@
  * door projects nothing else. The door does not sort: the records are ordered by the block's date field,
  * else by the time they were made. No filter, no search, no map — those are the main list's.
  */
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { tx } from '@/i18n';
 import type { DisplayDesign } from '@/config/designs';
 import { displayOrder } from '@/lib/journey/displayOrder';
 import { useRefNames } from '@/lib/journey/refNames';
-import { fieldRef, fieldText } from '@/lib/journey/fields';
+import { fieldRef, fieldText, refersTo } from '@/lib/journey/fields';
 import type { JourneyRecord, ReadPort } from '@/lib/journey/port';
 import { labelOf, type EntityKey } from '@/lib/journey/rules';
 import { useLiveList } from '@/lib/journey/useLiveList';
 import { PublicCard } from '@/components/PublicShell';
 
-interface WithPort { base?: { port: ReadPort | null; linkedId?: string | null } }
+interface WithPort {
+  base?: { port: ReadPort | null; linkedId?: string | null };
+  entry?: { form?: { values: Record<string, unknown> }; spec?: { shownRef?: string | null }; subject?: { id: string } | null } | null;
+}
 
-export function DesignedDisplay({ page, design, entity }: { page: WithPort; design: DisplayDesign; entity: string }) {
+export function DesignedDisplay({ page, design, entity, inline = false }: { page: WithPort; design: DisplayDesign; entity: string; inline?: boolean }) {
   const E = entity as EntityKey;
   const list = useLiveList(page.base?.port ?? null, E, { enabled: Boolean(page.base?.port) });
   // on a page opened for ONE record of its link the block shows what belongs to that record (`design.per`)
   const linkedId = page.base?.linkedId ?? null;
-  const records = useMemo(() => displayOrder(design.per ? list.records.filter(r => fieldRef(r, design.per as string) === linkedId) : list.records, design.sort),
-    [list.records, design.sort, design.per, linkedId]);
+  // narrowed by the visitor's choice (`design.by`): only the rows of the chosen record; none before the choice
+  const raw = !design.by ? undefined
+    : page.entry?.spec?.shownRef === design.by.on && page.entry?.subject ? page.entry.subject.id   // the chosen record itself
+      : page.entry?.form?.values?.[design.by.on];
+  const chosen = typeof raw === 'string' && raw ? (/([0-9a-f]{24})\/?$/.exec(raw)?.[1] ?? raw) : null;
+  const records = useMemo(() => {
+    const mine = design.per ? list.records.filter(r => fieldRef(r, design.per as string) === linkedId) : list.records;
+    return displayOrder(design.by ? (chosen ? mine.filter(r => refersTo(r, design.by!.via, chosen)) : []) : mine, design.sort);
+  }, [list.records, design.sort, design.per, design.by, linkedId, chosen]);
+  const waitsFor = design.by && !chosen ? tx('Bitte zuerst „{label}“ wählen.').replace('{label}', design.by.label) : null;
   const details = design.details.filter(k => k !== design.title);
   const names = useRefNames(page.base?.port ?? null, design.refs);
   // a reference column reads as the NAME of its record, never as an id or address
   const value = (r: JourneyRecord, k: string): string => (design.refs?.[k] ? names[k]?.[fieldRef(r, k) ?? ''] ?? '' : fieldText(r, k));
   const waiting = list.loading && !list.loaded;
-  return (
-    <PublicCard as="section" strip={false} className="mt-6" data-display={entity} aria-busy={waiting}>
-      <div className="flex flex-col gap-4 p-6 sm:p-8">
+  // inline: a part INSIDE the page's card where the plan's order puts it (A5b) — a surface of its own only below it
+  const frame = (children: ReactNode) => inline
+    ? <section className="flex flex-col gap-4 rounded-2xl bg-muted/40 p-4 sm:p-5" data-display={entity} data-display-inline="" aria-busy={waiting}>{children}</section>
+    : <PublicCard as="section" strip={false} className="mt-6" data-display={entity} aria-busy={waiting}><div className="flex flex-col gap-4 p-6 sm:p-8">{children}</div></PublicCard>;
+  return frame(
+    <>
         <h2 className="text-lg font-semibold tracking-tight">{design.heading}</h2>
         {waiting ? <p className="text-sm text-muted-foreground" data-display-state="loading">{tx('Wird geladen …')}</p>
           : list.error && !list.loaded ? <p className="text-sm text-muted-foreground" role="alert" data-display-state="error">{tx('Das konnte gerade nicht geladen werden.')}</p>
+            : waitsFor ? <p className="text-sm text-muted-foreground" data-display-state="waits">{waitsFor}</p>
             : records.length === 0 ? <p className="text-sm text-muted-foreground" data-display-state="empty">{design.empty || tx('Hier gibt es noch nichts zu sehen.')}</p>
               : (
                 <ul className={design.view === 'cards' ? 'grid gap-3 sm:grid-cols-2' : 'flex flex-col divide-y divide-border'}>
@@ -56,8 +71,7 @@ export function DesignedDisplay({ page, design, entity }: { page: WithPort; desi
                   ))}
                 </ul>
               )}
-      </div>
-    </PublicCard>
+    </>
   );
 }
 

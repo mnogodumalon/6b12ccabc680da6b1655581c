@@ -120,6 +120,8 @@ export const UI_CATALOG: Record<CoreLocale, Record<string, string>> = {
     "profile_label": "Profil",
     "back": "Zurück",
     "display_section": "Darstellung",
+    "content_section": "Inhalte",
+    "productivity_section": "Produktivität",
     "data_management": "Datenverwaltung",
     "apps_search": "Suche...",
     "apps_no_results": "Keine Apps gefunden",
@@ -821,6 +823,8 @@ export const UI_CATALOG: Record<CoreLocale, Record<string, string>> = {
     "arp_hint_min_days": "Mindestens {n} Tage",
     "arp_legend_free": "Frei",
     "arp_legend_blocked": "Belegt",
+    "arp_legend_full": "Ausgebucht – Warteliste",
+    "arp_hint_full": "Dieser Zeitraum ist ausgebucht – deine Buchung kommt auf die Warteliste.",
     "arp_legend_selected": "Ausgewählt",
     "arp_prev_month": "Voriger Monat",
     "arp_next_month": "Nächster Monat",
@@ -976,6 +980,8 @@ export const UI_CATALOG: Record<CoreLocale, Record<string, string>> = {
     "profile_label": "Profile",
     "back": "Back",
     "display_section": "View",
+    "content_section": "Content",
+    "productivity_section": "Productivity",
     "data_management": "Data management",
     "apps_search": "Search...",
     "apps_no_results": "No apps found",
@@ -1677,6 +1683,8 @@ export const UI_CATALOG: Record<CoreLocale, Record<string, string>> = {
     "arp_hint_min_days": "At least {n} days",
     "arp_legend_free": "Available",
     "arp_legend_blocked": "Booked",
+    "arp_legend_full": "Full – waiting list",
+    "arp_hint_full": "This period is full – your booking goes onto the waiting list.",
     "arp_legend_selected": "Selected",
     "arp_prev_month": "Previous month",
     "arp_next_month": "Next month",
@@ -1790,7 +1798,7 @@ type AppLabels = {
 type LabelBundle = { appgroup: string; apps: Record<string, AppLabels> };
 export const LABELS: Record<CoreLocale, LabelBundle> = {
   "de": {
-    "appgroup": "Dashboard (2 Apps)",
+    "appgroup": "Bürgerhaus Raumvermietung",
     "apps": {
       "raeume": {
         "name": "Räume",
@@ -1870,19 +1878,19 @@ export const LABELS: Record<CoreLocale, LabelBundle> = {
     }
   },
   "en": {
-    "appgroup": "Dashboard (2 Apps)",
+    "appgroup": "Community Center Room Rental",
     "apps": {
       "raeume": {
         "name": "Rooms",
         "app_id": "6b12cc96f6cfbc2b5218f8f0",
         "fields": {
           "raumname": "Room Name",
-          "foto": "Photo of the Room",
+          "foto": "Room Photo",
           "groesse_qm": "Size in m²",
           "bestuhlung": "Seating Type",
           "ausstattung": "Equipment",
           "veranstaltungsarten": "Suitable Event Types",
-          "lageplan": "Site Plan",
+          "lageplan": "Site Map",
           "letzte_reinigung": "Last Cleaned (from Locking System)",
           "stundensatz": "Hourly Rate in Euros",
           "hausmeister_vorname": "Caretaker First Name",
@@ -1893,7 +1901,7 @@ export const LABELS: Record<CoreLocale, LabelBundle> = {
         },
         "lookups": {
           "bestuhlung": {
-            "reihen": "Theater Seating",
+            "reihen": "Row Seating",
             "tische": "Table Seating",
             "stuhlkreis": "Chair Circle",
             "flexibel": "Flexible"

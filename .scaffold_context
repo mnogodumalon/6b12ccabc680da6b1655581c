@@ -14,7 +14,7 @@ index.css is pre-generated with the shared design system. Do NOT edit it.
 src/config/ai-features.ts is editable — set AI_PHOTO_SCAN['Entity'] = true to enable photo scan in dialogs.
 NEVER use Bash cat/echo/heredoc for file operations — always use Read/Write/Edit tools.
 
-Generated 212 scaffold files:
+Generated 210 scaffold files:
   - src/App.tsx
   - src/i18n/index.ts
   - src/i18n/common.ts
@@ -23,9 +23,7 @@ Generated 212 scaffold files:
   - src/components/Layout.tsx
   - src/types/la-widgets.d.ts
   - src/components/PageShell.tsx
-  - src/components/ActionsSidebar.tsx
-  - src/pages/DashboardOverview.tsx
-  - src/pages/views/PraesentationView.tsx
+  - src/pages/WorkbenchPage.tsx
   - src/pages/DashboardReady.tsx
   - src/components/DashboardStates.tsx
   - src/components/ConfirmDialog.tsx
@@ -56,8 +54,6 @@ Generated 212 scaffold files:
   - src/components/DatePicker.tsx
   - .placeholder-tasks.json
   - src/config/form-enhancements/types.ts
-  - src/config/form-enhancements/Raeume.ts
-  - src/config/form-enhancements/Buchungen.ts
   - scripts/parse-formulas.mjs
   - scripts/apply-placeholders.mjs
   - src/config/intents.ts
@@ -118,11 +114,15 @@ Generated 212 scaffold files:
   - src/lib/journey/ranking.ts
   - src/lib/journey/submissions.ts
   - src/lib/journey/useOptionVote.ts
+  - src/lib/journey/useChildList.ts
+  - src/lib/journey/useEntrySections.ts
   - src/lib/journey/usePublicEntry.ts
   - src/lib/journey/usePublicList.ts
   - src/lib/journey/index.ts
   - src/lib/journey/publicPort.ts
   - src/lib/journey/usePublicPage.ts
+  - src/lib/journey/pageFrame.ts
+  - src/lib/journey/usePageSend.ts
   - src/lib/journey/publicColumn.ts
   - src/lib/journey/publicSend.ts
   - src/lib/journey/rules.ts
@@ -167,7 +167,6 @@ Generated 212 scaffold files:
   - src/lib/ai.ts
   - src/components/VersionCheck.tsx
   - src/components/AttachmentsSection.tsx
-  - src/config/ai-features.ts
   - src/lib/formatters.ts
   - src/lib/polish.ts
   - src/hooks/useDashboardData.ts
@@ -225,7 +224,6 @@ Generated 212 scaffold files:
   - src/components/EntityCrud.tsx
   - src/types/leaflet-plugins.d.ts
   - .lane-context.md
-  - src/theme/custom-colors.css
   - scripts/check-scheme.mjs
 
 ## The enrich() output contract

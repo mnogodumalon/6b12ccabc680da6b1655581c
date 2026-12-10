@@ -121,6 +121,8 @@ export interface StepFormOptions {
 
 export interface RangeOptions {
   blocked?: Array<{ start: string; end?: string | null }>;
+  /** full but choosable periods (a waiting list takes them) — drawn marked, never a validation error */
+  full?: Array<{ start: string; end?: string | null }>;
   minNights?: number;
   /** How the pair counts in messages and the summary: 'nights' (a stay),
    *  'days' (a course, a loan, a period) or 'none'. Default: 'nights' when the
@@ -252,6 +254,7 @@ export interface RangeProps {
   value: { from: string | null; to: string | null };
   onChange: (range: { from: string | null; to: string | null }) => void;
   blocked: Array<{ start: string; end?: string | null }>;
+  full?: Array<{ start: string; end?: string | null }>;
   minNights: number;
   /** the pair's id (the start field's): an error of either end links here */
   id: string;
@@ -749,6 +752,7 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
         if (next.to) touch(toKey);
       },
       blocked: opts.blocked ?? [],
+      ...(opts.full && opts.full.length ? { full: opts.full } : {}),
       minNights: opts.minNights ?? 1,
       id: fieldId(fromKey),
     };

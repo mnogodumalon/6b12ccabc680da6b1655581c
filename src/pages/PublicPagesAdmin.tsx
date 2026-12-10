@@ -247,7 +247,9 @@ export default function PublicPagesAdmin() {
                     ? <IconExternalLink size={18} stroke={1.5} />
                     : <IconEye size={18} stroke={1.5} />}
                 </a>}
-                {page.door_only ? null : page.published ? (
+                {/* 08.12.2026 (G5 live): a page opened per record has no usable bare link either — copying it handed the
+                    owner „Dieser Link ist unvollständig“; its links are the per-record ones (ticket button) */}
+                {page.door_only || page.link_param ? null : page.published ? (
                   <button
                     type="button"
                     title={copiedSlug === page.slug ? t('ppa_copied') : t('ppa_copy')}

@@ -20,6 +20,15 @@ const SCAFFOLD = new Set(['PublicPage.tsx', 'PublicFormPage.tsx', 'registry.tsx'
 // The plan's DESIGNED pages (public-page-design): generated from hook + design with every build —
 // their workings are proven over the generator (tests), not read off a source a lane wrote.
 const DESIGNED = /(^|[\\/])designed[\\/]/;
+// 08.12.2026: a lane's VIEW of a designed page (`<P>View`) draws that page's generated hook — its workings
+// (forms, required fields, writes) are the hook's like those of `designed/<P>`; its source rules (imports, the
+// hook rule) still hold per file. Live V2/G5 on 0.0.668: every required field was „never provided“ by the view.
+function viewOfDesigned(component) {
+  const c = String(component || '');
+  if (!/View$/.test(c)) return false;
+  const hook = join('src', 'lib', 'journey', 'pages', `${basename(c).replace(/View$/, '')}.ts`);
+  return existsSync(hook) && /designed page hook/.test(readFileSync(hook, 'utf8'));
+}
 
 // The '@/' modules a public page may import. Everything else on '@/' is the
 // authenticated dashboard side. Entries ending in '/' allow the subtree.
@@ -38,6 +47,8 @@ const ALLOWED_AT = [
   '@/lib/journey/',
   '@/i18n',
   '@/types/',
+  // a view draws an agent's custom block through its slot (08.12.2026: views over designed hooks)
+  '@/components/public/CustomSlot',
 ];
 
 const errors = [];
@@ -1063,6 +1074,29 @@ if (existsSync(JOURNEY_CONFIG)) {
 
 // One endpoint of one page — the same checks in the tree run (surface.json)
 // and in a lane's pre-flight (a staged fragment next to the staged page).
+// custom-block spec, step 2 (0.0.632): a lane page drawn on its GENERATED hook (src/lib/journey/pages/<Component>.ts)
+// sends what the hook's FORMS carry — the forms, their typed fields, picks and several, the key, device and link
+// fields. The page file alone binds none of it; reading only the page held every such page back for „a required
+// field the page never provides“ (live 07.12.2026, a QR stock-withdrawal page red three times, repair included).
+function hookProvided(pageFile, entity) {
+  if (!pageFile) return new Set();
+  const hookFile = join('src', 'lib', 'journey', 'pages', `${basename(pageFile, '.tsx')}.ts`);
+  const src = existsSync(hookFile) ? readFileSync(hookFile, 'utf8') : '';
+  const m = /custom-block spec, step 2/.test(src) ? /const FORMS: FormSpec\[\] = (\[[\s\S]*?\]);\s*\nconst spec =/.exec(src) : null;
+  if (!m) return new Set();
+  try {
+    const out = new Set();
+    for (const f of JSON.parse(m[1])) {
+      if (!f || f.entity !== entity) continue;
+      for (const x of [...(f.fields || []), ...(f.picks || []), ...(f.several || [])]) out.add(x.key);
+      for (const k of [f.keyField, f.linkRef, ...(f.deviceFields || []), ...Object.keys(f.links || {}), ...(f.derived || []).map(d => d.field)]) if (k) out.add(k);
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
 // `pageSrc` is the page's source when it exists (required-field and stay
 // checks read it), else null.
 function checkEndpoint(slug, ep, pageSrc, pageFile, where = SURFACE) {
@@ -1178,14 +1212,15 @@ function checkEndpoint(slug, ep, pageSrc, pageFile, where = SURFACE) {
   //     Numbers come from the platform or a tool after the record exists.
   //     A number the visitor CHOOSES from a bounded stock the plan names (a page
   //     setting's values, a unit's key — the seat number per row) is a choice,
-  //     not an identifier: the surface lists it in `chosen` (live theater build 6).
+  //     not an identifier: the surface lists it in `chosen` (live theater build 6) — and so is a number the plan
+  //     has the visitor TYPE that is not the new record's own identity (`typed`: their membership number, fleet G10/V4).
   if (ep.op === 'create') {
     const ID_KEY = /(nummer|number|_nr)$/i;
     const NOT_ID = /(telefon|phone|mobil|handy|fax|haus|steuer|ust|iban|bic|konto|sozial|versicher|rente|pass|ausweis|zimmer|raum|platz|tisch|seiten|artikel|teile|serien|fahrgestell|chassis|vin)/i;
     const bags = [['fields', ep.fields || []], ['preset_fields', Object.keys(ep.preset_fields || {})], ['default_fields', Object.keys(ep.default_fields || {})]];
     for (const [bag, keys] of bags) {
       for (const key of keys) {
-        if (!ID_KEY.test(key) || NOT_ID.test(key) || (bag === 'fields' && (ep.chosen || []).includes(key))) continue;
+        if (!ID_KEY.test(key) || NOT_ID.test(key) || (bag === 'fields' && [...(ep.chosen || []), ...(ep.typed || [])].includes(key))) continue;
         errors.push(`${where}: page '${slug}' endpoint '${ep.entity}' puts the identifier '${key}' into ${bag} — a public page never assigns numbers: computed in the browser they collide (one live page wrote the same number for every request of a day), preset they are placeholders, typed by the visitor they are editable. Drop '${key}' from the page; the platform or a tool numbers the record after it exists, and the success page shows the reference the layer generates`);
       }
     }
@@ -1304,6 +1339,8 @@ function checkEndpoint(slug, ep, pageSrc, pageFile, where = SURFACE) {
         if (planDoor.get(slug)?.refs?.[ep.entity] === key) continue;
         // EF-62c: on a vote page the layer's block writes the answer (option, choice, names, typed fields)
         if (voteWrites(slug, ep.entity, pageSrc).has(key)) continue;
+        // a lane page on its generated hook: the hook's forms provide it
+        if (hookProvided(pageFile, ep.entity).has(key)) continue;
         // The key must be PROVIDED for this entity, not merely mentioned: a
         // live page listed `status` in the create fields, never set it, and
         // read `r.fields['status']` in another entity's where-filter — the old
@@ -1370,23 +1407,69 @@ if (pageOnly) {
   // custom-block spec, step 2: a page the generator wrote a hook for (src/lib/journey/pages/<Component>.ts) is
   // its SURFACE only — it calls its own hook and wires nothing next to it (like a flow page next to its flow
   // hook, check-intents); its declaration comes from the plan, so no fragment is read for it
-  const hookFile = join('src', 'lib', 'journey', 'pages', `${component}.ts`);
+  // 08.12.2026: a VIEW (`<Page>View.tsx`) draws a designed page over the generator's own page hook (`<Page>.ts`,
+  // „designed page hook“) — the same rule, plus: the door is the hook's (no `port`, no writes of its own)
+  const viewOf = /View$/.test(component) ? component.replace(/View$/, '') : '';
+  const hookBase = existsSync(join('src', 'lib', 'journey', 'pages', `${component}.ts`)) || !viewOf ? component : viewOf;
+  const hookFile = join('src', 'lib', 'journey', 'pages', `${hookBase}.ts`);
   const hookSrc = existsSync(hookFile) ? readFileSync(hookFile, 'utf8') : '';
-  if (/custom-block spec, step 2/.test(hookSrc)) {
-    const hookName = `use${component}Page`;
-    if (!new RegExp(`from\\s+['"]@/lib/journey/pages/${component}['"]`).test(stagedSrc) || !new RegExp(`\\b${hookName}\\(`).test(stagedSrc)) {
-      errors.push(`${fileArg}: this page has its own generated hook — import { ${hookName} } from '@/lib/journey/pages/${component}' and draw what it returns (forms, pick(), several(), items, send(), sent); it owns loading, the forms and the send`);
+  const designedHook = /designed page hook/.test(hookSrc);
+  if (/custom-block spec, step 2/.test(hookSrc) || designedHook) {
+    const hookName = `use${hookBase}Page`;
+    if (!new RegExp(`from\\s+['"]@/lib/journey/pages/${hookBase}['"]`).test(stagedSrc) || !new RegExp(`\\b${hookName}\\(`).test(stagedSrc)) {
+      errors.push(`${fileArg}: this page has its own generated hook — import { ${hookName} } from '@/lib/journey/pages/${hookBase}' and draw what it returns; it owns loading, the forms, the checks and the send`);
     }
     const raw = [
-      [/\b(?:useStepForm|useJourneySubmit|useLiveList|useRecordSearch|createPublicPort|usePublicPage|usePublicEntry|usePublicList)\s*\(/, 'builds its own form, list, door or send'],
+      [/\b(?:useStepForm|useJourneySubmit|useLiveList|useRecordSearch|createPublicPort|usePublicPage|usePageFrame|usePublicEntry|usePublicList)\s*\(/, 'builds its own form, list, door or send'],
       [/from\s+['"]@\/lib\/publicClient['"]/, 'imports the public client'],
       [/\bfetch\s*\(|\bXMLHttpRequest\b/, 'calls the network itself'],
+      ...(designedHook ? [
+        [/\.port\b/, 'reaches past its hook to the door (`port`)'],
+        [/\.(?:create|update|delete)\s*\(/, 'writes records itself'],
+      ] : []),
     ];
     for (const [re, what] of raw) {
       const m = re.exec(stagedSrc);
       if (m) {
         const line = stagedSrc.slice(0, m.index).split('\n').length;
         errors.push(`${fileArg}:${line}: the page ${what} next to its generated hook ${hookName} — the hook owns loading, forms, checks and the send; draw what it returns, nothing else`);
+      }
+    }
+    // The form follows the task (Denys 09.12.2026, replacing 08.12.): a VIEW over an ENTRY hook whose hook has
+    // steps, a „Prüfen“ or a second record (parent / children / also) is a flow page — the shell, a step per wizard
+    // step, StepNav, „Prüfen“ with SummaryStep whose confirm sends when there is one. One step without a review
+    // (a quiz answer, a vote, a few fields) is ONE CARD: its fields, the send button, the sent screen.
+    if (designedHook && viewOf && /\busePublicEntry\(/.test(hookSrc)) {
+      const slug = (/export const \w+Slug = '([^']+)'/.exec(hookSrc) || [])[1];
+      const pagesFile = join('src', 'config', 'pages.ts');
+      let block = '';
+      if (slug && existsSync(pagesFile)) {
+        const all = readFileSync(pagesFile, 'utf8');
+        const at = all.indexOf(`"slug": "${slug}"`);
+        const next = at < 0 ? -1 : all.indexOf('"slug": "', at + 1);
+        block = at < 0 ? '' : all.slice(at, next < 0 ? undefined : next);
+      }
+      let steps = [];
+      try { steps = JSON.parse((/const STEPS: string\[\]\[\] = (\[[\s\S]*?\]);/.exec(hookSrc) || [])[1] || '[]'); } catch { steps = []; }
+      const review = /const REVIEW = true\b/.test(hookSrc);
+      const flow = review || steps.length > 1 || /"role":\s*"(parent|children|also)"/.test(block);
+      const need = flow ? [
+        [/<IntentWizardShell\b/, '<IntentWizardShell currentStep={wizard.step} onStepChange={wizard.go} forms={[page.entry.form]} draftKey={wizard.draftKey}>'],
+        [/<WizardStep\b/, 'one <WizardStep> per page.entry.wizard.steps entry'],
+        [/<StepNav\b[^>]*onNext=/, '<StepNav onNext={wizard.check} /> on each input step'],
+        ...(review ? [[/<SummaryStep\b/, 'the „Prüfen“ step: <SummaryStep … variants={[{ id: \'send\', label, confirm: () => page.entry.send() }]} />']] : []),
+        [/\.wizard\b/, 'the steps from page.entry.wizard (steps, step, go, check, kinds)'],
+        [/['"]sent['"]/, "the sent screen for page.state === 'sent'"],
+      ] : [
+        [/\.send\(/, 'the send button calling page.entry.send()'],
+        [/['"]sent['"]/, "the sent screen for page.state === 'sent'"],
+      ];
+      if (/"role":\s*"subject"/.test(block)) need.push([/\.pick\(/, 'the record the entry is about: when page.entry.needsPick, its subjects as a choice calling page.entry.pick(r.id)' + (flow ? ' on wizard.pickStep' : '')]);
+      const missing = need.filter(([re]) => !re.test(stagedSrc)).map(([, what]) => what);
+      if (missing.length && flow) {
+        errors.push(`${fileArg}: an entry page with steps is built like a flow page — missing: ${missing.join(' · ')}. Copy the wizard branch of src/components/public/DesignedEntry.tsx; never one flat form`);
+      } else if (missing.length) {
+        errors.push(`${fileArg}: this entry page is one card (one step, no „Prüfen“) — missing: ${missing.join(' · ')}`);
       }
     }
     mine = [];
@@ -1504,7 +1587,7 @@ for (const [slug, page] of surfacePages) {
   // and unreachable at the same time.
   // a DESIGNED page's source is the generator's thin wrapper (hook + renderer): its workings are
   // proven over the generator's tests, the source rules below read lane-written pages only
-  const designedPage = DESIGNED.test(String(page.component || ''));
+  const designedPage = DESIGNED.test(String(page.component || '')) || viewOfDesigned(page.component);
   const src = !designedPage && existsSync(join(PAGES_DIR, `${page.component}.tsx`))
     ? readFileSync(join(PAGES_DIR, `${page.component}.tsx`), 'utf8')
     : '';

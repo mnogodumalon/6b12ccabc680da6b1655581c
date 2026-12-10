@@ -34,20 +34,21 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { tx } from '@/i18n';
-import { rangeIsFree } from '@/components/blocks/AvailabilityRangePicker';
-import { clearJourneyDraft, readJourneyExtra, writeJourneyExtra } from './draft';
-import { isFreed, occupancyFor, periodIsFree, takenIdsFrom, type OccupancyRange } from './occupancy';
-import { evalComputed, type Computed } from '@/config/form-enhancements/types';
-import { useOccupancy } from './useOccupancy';
-import { fieldLookup, fieldRef, fieldText } from './fields';
-import { newRecordKey, rememberSubmission } from './ownSubmissions';
+import { clearJourneyDraft, sentStorageKey } from './draft';
+import { takenIdsFrom, type OccupancyRange } from './occupancy';
+import { fieldRef, fieldText, refersTo } from './fields';
+import { newRecordKey } from './ownSubmissions';
 import { isIncompleteList, type JourneyPort, type JourneyRecord, type ReadPort } from './port';
-import { foldCounts, foldSums, readSent, refuseIncomplete, UNCERTAIN_TEXT, writeSent, type EntrySent } from './publicSend';
-import { entityLabel, isEmptyValue, labelOf, optionsOf, type EntityKey } from './rules';
-import { useJourneySubmit, type JourneySubmit, type PlanStep } from './useJourneySubmit';
+import { readSent, refuseIncomplete, UNCERTAIN_TEXT, writeSent, type EntrySent } from './publicSend';
+import { displayNameOf, entityLabel, isEmptyValue, optionsOf, type EntityKey } from './rules';
+import { useChildList, type ChildList } from './useChildList';
+import { readableValues, usePickRecords, type DisplayBlockContract } from './pageFrame';
+import { holds, useBookingSection, useComputedValues, useEntryChildren, useEntryChoices, useEntryOverview, useEntrySubject } from './useEntrySections';
+import type { JourneySubmit, PlanStep } from './useJourneySubmit';
+import { usePageSend } from './usePageSend';
 import { useLiveList } from './useLiveList';
 import { useStepForm, type StepForm, type SummaryItem } from './useStepForm';
-import { latestOwnRecord, ownRecordIds, rememberOwnRecord, useVisitorKey } from './visitorKey';
+import { latestOwnRecord, ownRecordIds, useVisitorKey } from './visitorKey';
 
 /** One entry page's pattern, generated from plan + structure (`@/config/entries`). */
 export interface EntrySpec {
@@ -58,7 +59,11 @@ export interface EntrySpec {
   /** K2: `pick` = a plain choice among the records of a list the page reads (drawn by the record's name); one
    *  narrowed by another choice is a `records` choice of `choices` */
   /** `stock`: custom-block spec, step 1 — the values a page setting allows (the hall's rows): a choice, never typed */
-  fields: Array<{ key: string; required: boolean; when?: EntryWhen; pick?: { entity: string; title: string | null }; stock?: string[] }>;
+  fields: Array<{ key: string; required: boolean; when?: EntryWhen; pick?: { entity: string; title: string | null }; stock?: string[];
+    /** V2 on 0.0.673: the date's window from now (the plan's custom check with `earliest`/`latest`) */
+    window?: { earliestHours?: number; latestDays?: number };
+    /** a `unique` the page holds before the send: the same value together with `with` is taken unless its status frees it */
+    taken?: { with: string[]; statusField?: string; free?: string[] } }>;
   /** → the record the link names; `preset`: the record's door fills it in (never sent) */
   linkRef: { field: string; preset: boolean } | null;
   /** → the record the page shows (the subject) */
@@ -74,6 +79,12 @@ export interface EntrySpec {
     title: string | null;
     body: string[];
     scopedByDoor: boolean;
+    /** the grant cuts this list at `maxRecords` — its one page is the list (read as one page, never whole) */
+    onePage?: boolean;
+    /** the shown record IS the one the link names (the plan's booking or capacity rule hangs on it) */
+    self?: boolean;
+    /** V2 on 0.0.673: only the records whose `field` holds the visitor's answer to `answer` (a choice of the entry) */
+    answers?: Array<{ field: string; answer: string; ref?: boolean }>;
   } | null;
   /** the submission's secret key field (EF-50) */
   keyField: string | null;
@@ -91,6 +102,8 @@ export interface EntrySpec {
   parent?: EntryPart | null;
   /** stage 2: the kind created 1..n times, each referencing the main record through `ref` */
   children?: EntryPart | null;
+  /** A4: a SECOND kind one send creates several times — a plain list beside the children (`useChildList`) */
+  also?: EntryPart | null;
   /** gap c: values the page SHOWS before the send (a tool sets them after) — the runtime's spec tree over
    *  the visitor's fields and the shown record's columns (`applookup(<shownRef>, <column>)`) */
   previews?: Array<{ field: string; tree: unknown }>;
@@ -134,6 +147,10 @@ export type EntryChoice = {
     each: 1 | null;
     stock: { field: string; mode: 'count' | 'stock'; quantity: string | null; waitlist: { field: string; value: unknown; always?: boolean } | null } | null;
     perSend: number | null;
+    /** A4: places per period — the resource's number field: how many bookings may overlap (absent: one) */
+    places?: string;
+    /** A4: a full period takes the booking onto the waiting list (sent with this value) instead of refusing it */
+    waitlist?: { field: string; value: unknown; always?: boolean };
   };
 };
 
@@ -158,6 +175,13 @@ function whenHolds(w: EntryWhen, raw: unknown): boolean {
   if (empty) return false;
   if (op === 'in') return (Array.isArray(v) ? v : [v]).some(x => w.values.includes(String(x)));
   const bound = w.values[0] ?? '';
+  // a date against a whole number is an AGE in years (the birth date „< 18“ — under 18 today)
+  if (/^\d{4}-\d{2}-\d{2}/.test(String(v)) && /^\d{1,3}$/.test(bound.trim())) {
+    const born = new Date(`${String(v).slice(0, 10)}T00:00:00`), now = new Date();
+    const age = now.getFullYear() - born.getFullYear() - (now < new Date(now.getFullYear(), born.getMonth(), born.getDate()) ? 1 : 0);
+    const d = age - Number(bound);
+    return op === 'lt' ? d < 0 : op === 'lte' ? d <= 0 : op === 'gt' ? d > 0 : d >= 0;
+  }
   const a = Number(String(v).replace(',', '.')), b = Number(bound.replace(',', '.'));
   const cmp = Number.isFinite(a) && Number.isFinite(b) ? a - b : String(v).localeCompare(bound);
   return op === 'lt' ? cmp < 0 : op === 'lte' ? cmp <= 0 : op === 'gt' ? cmp > 0 : cmp >= 0;
@@ -173,7 +197,7 @@ function whenShown(whenOf: (key: string) => EntryWhen | undefined, key: string, 
 }
 
 /** A second kind of record in the same send (not exported: the lanes' index stays one read). */
-interface EntryPart {
+export interface EntryPart {
   entity: string;
   /** the link to/from the main record; null = K3: created in the same send without a link to it */
   ref: string | null;
@@ -188,25 +212,9 @@ interface EntryPart {
 }
 
 /** F16: a part's pick of a list the page shows — the choice control's binding and its options. */
-type EntryPick = { id: string; value: string | null; onChange: (id: string | null) => void; invalid: boolean; options: Array<{ key: string; label: string }>; required?: boolean;
+export type EntryPick = { id: string; value: string | null; onChange: (id: string | null) => void; invalid: boolean; options: Array<{ key: string; label: string }>; required?: boolean;
   /** what to say instead of / under the options: still loading · choose the other first · nothing belongs to it */
   note?: string };
-
-/** K2: the records behind the main record's plain choices — one read per target list, through the page's door. */
-function usePickRecords(port: ReadPort | null, entities: string[]): Record<string, JourneyRecord[]> {
-  const [records, setRecords] = useState<Record<string, JourneyRecord[]>>({});
-  const key = [...new Set(entities)].sort().join(',');
-  useEffect(() => {
-    const wanted = key ? key.split(',') : [];
-    if (!port || wanted.length === 0) return;
-    let live = true;
-    void Promise.all(wanted.map(async e => {
-      try { return [e, await port.list(e as EntityKey)] as const; } catch { return [e, [] as JourneyRecord[]] as const; }
-    })).then(pairs => { if (live) setRecords(Object.fromEntries(pairs)); });
-    return () => { live = false; };
-  }, [port, key]);
-  return records;
-}
 
 /** custom-block spec, step 3 — the CONTRACT of a block bound to the entries a page takes several times (a seat
  *  map). The block only draws and reports what the visitor chose; the page holds every rule: it takes only values
@@ -245,19 +253,16 @@ export interface FieldBlockContract {
   onChange(next: string | null): void;
 }
 
-/** custom-block spec, step 3 — the CONTRACT of a DISPLAY block: the records of the lists it shows, as text. */
-export interface DisplayBlockContract {
-  id: string;
-  /** entity → its records: id and the listed columns as the visitor reads them */
-  lists: Record<string, Array<{ id: string; values: Record<string, string> }>>;
-}
+// the DISPLAY block's contract is the frame's (any designed page shows one) — re-exported: blocks import contracts from here
+export type { DisplayBlockContract } from './pageFrame';
 
 /** The children's list editor — the shape `ListEntries` takes. */
 interface EntryChildren {
   form: StepForm;
   fields: string[];
   pickOf: (key: string) => EntryPick | null;
-  entries: { id: string; rows: SummaryItem[] }[];
+  /** `line`: the record as ONE row („Platzbelegung 1 — Reihe D · Sitznummer 5 · Preisart Erwachsene“) for the review and the thanks */
+  entries: { id: string; rows: SummaryItem[]; line: SummaryItem }[];
   count: number;
   label: string;
   add(): boolean;
@@ -288,6 +293,9 @@ export interface UsePublicEntryOptions {
   steps?: string[][];
   /** A last step „Alles richtig?“ before the send (the design's `review`). */
   review?: boolean;
+  /** Always hand out `wizard`, even for one step without a review (a page hook: its view reads `wizard`
+   *  either way — one step and no review is drawn as one card, more steps or a review as a flow). */
+  stepped?: boolean;
 }
 
 /** The form in steps — the step shown, the way between them, the check of one step. */
@@ -304,7 +312,7 @@ export interface EntryWizard {
   /** a last step „Alles richtig?“ follows the input steps; its confirm sends */
   review: boolean;
   /** what each input step asks: the record created first, the main record, the children */
-  kinds: Array<'parent' | 'main' | 'children'>;
+  kinds: Array<'parent' | 'main' | 'children' | 'also'>;
   /** the step that holds the pick of the record the entry answers (the first main step) */
   pickStep: number;
 }
@@ -321,6 +329,8 @@ export interface PublicEntryView {
   subject: JourneyRecord | null;
   /** several candidates: the visitor picks one before sending */
   needsPick: boolean;
+  /** the candidates wait for an answer of the visitor („Bitte zuerst „Instrument“ wählen.“) — show it where they stand */
+  subjectNote: string | null;
   picked: string | null;
   pick: (id: string) => void;
   // ── the visitor's input ──
@@ -363,27 +373,24 @@ export interface PublicEntryView {
   parent: { form: StepForm; fields: string[]; label: string; pickOf: (key: string) => EntryPick | null } | null;
   /** stage 2: the children's list editor */
   children: EntryChildren | null;
+  /** A4: the second kind's list editor */
+  also: ChildList | null;
   /** a send failed after some parts were saved: what is saved (the retry sends only the rest) */
   partial: string[];
   /** „at least one entry“ — said when a one-card send found the children's list empty */
   childError: string | null;
+  /** V2 on 0.0.671: why the last send stopped where no field shows it (no record picked, a step's own
+   *  refusal) — a view that draws one form over a stepped hook shows it next to its send, never silence */
+  blocked: string | null;
   /** stage 3: the booking's period — taken periods of the chosen resource, and which resources are taken
    *  in the period chosen so far */
   booking: { from: string; to: string; blocked: OccupancyRange[]; taken: (resourceId: string) => boolean;
     /** `time`: a period by the hour — two date-time inputs, no night calendar; `busy` = the chosen
      *  resource's taken periods on the chosen day, in order */
-    unit: 'night' | 'time'; busy: OccupancyRange[] } | null;
-}
-
-function holds(rec: JourneyRecord, spec: NonNullable<EntrySpec['subject']>, linkedId: string | null | undefined): boolean {
-  if (spec.parentRef && linkedId && fieldRef(rec, spec.parentRef) !== linkedId) return false;
-  if (spec.conditions.length === 0) return true;
-  const ok = spec.conditions.map(c => {
-    const v = (rec.fields as Record<string, unknown>)[c.field];
-    if (typeof c.value === 'boolean') return (v === true || v === 'true' || v === 1) === c.value;
-    return fieldLookup(rec, c.field)?.key === c.value;
-  });
-  return spec.mode === 'any' ? ok.some(Boolean) : ok.every(Boolean);
+    unit: 'night' | 'time'; busy: OccupancyRange[];
+    /** A4: a full period stays choosable and the booking goes onto the waiting list — `full` = those periods
+     *  (drawn marked, never refused), `waiting` = the period chosen now is one of them */
+    waitlist: boolean; full: OccupancyRange[]; waiting: boolean } | null;
 }
 
 function newestFirst(a: JourneyRecord, b: JourneyRecord): number {
@@ -391,20 +398,34 @@ function newestFirst(a: JourneyRecord, b: JourneyRecord): number {
 }
 
 const NO_STEPS: string[][] = [];
+// one value as the list and the form both say it: a reference by its id, a time to the minute, a lookup by its key
+function norm(v: unknown): string {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return norm((v as { key?: unknown; url?: unknown }).key ?? (v as { url?: unknown }).url ?? '');
+  const t = String(v ?? '').trim();
+  const id = /([0-9a-f]{24})\/?$/.exec(t);
+  if (id) return id[1];
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return t.slice(0, 16);
+  return t.toLowerCase();
+}
+function sameValue(a: unknown, b: unknown): boolean {
+  return norm(a) === norm(b);
+}
+
 const NO_KEYS: string[] = [];
-const NO_TAKEN: Set<string> = new Set();
-const NO_CHOICES: EntryChoice[] = [];
 const NO_ROWS: JourneyRecord[] = [];
 // before the page's door exists: nothing to read
-const NO_PORT = { list: async () => [], count: async () => null, get: async () => null } as unknown as ReadPort;
 
-interface ChildItem { id: string; values: Record<string, unknown>; rows: SummaryItem[] }
+export interface ChildItem { id: string; values: Record<string, unknown>; rows: SummaryItem[] }
 
-export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn = NO_STEPS, review = false }: UsePublicEntryOptions): PublicEntryView {
+export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn = NO_STEPS, review = false, stepped: always = false }: UsePublicEntryOptions): PublicEntryView {
   const E = spec.entity as EntityKey;
   const S = spec.subject;
   const visitor = useVisitorKey();
-  const subjectList = useLiveList(port, (S?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(S) });
+  // corpus X2 (04.12.2026): a shown list the grant cuts (`onePage`, „the active question“) is read as its one
+  // page — read whole, „one, then nothing“ could not be told from a list the platform cut, and the page said it
+  // could not load. Uncut (the code narrows to the linked record) it is read whole as before.
+  const subjectList = useLiveList(port, (S?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(S),
+    ...(S?.onePage && S.maxRecords ? { list: { limit: S.maxRecords } } : {}) });
   const entryList = useLiveList(port, E, { enabled: Boolean(spec.entries) });
   const M = spec.multiRef ?? null;
   const multiList = useLiveList(port, (M?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(M) });
@@ -414,7 +435,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   } : null), [M, multiList.records]);
 
   // what this device sent here — the sent state holds while the page shows the record it answered
-  const storeKey = `klar:entry:${draftKey}:${linkedId ?? ''}`;
+  const storeKey = useMemo(() => sentStorageKey('entry', draftKey, linkedId), [draftKey, linkedId]);
   const [memory, setMemory] = useState<EntrySent | null>(() => readSent(storeKey));
   useEffect(() => { setMemory(readSent(storeKey)); }, [storeKey]);
 
@@ -426,123 +447,26 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   const pPickList = useLiveList(port, (P?.fields.find(f => f.pick)?.pick?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(P?.fields.some(f => f.pick)) });
   const cPickList = useLiveList(port, (C?.fields.find(f => f.pick)?.pick?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(C?.fields.some(f => f.pick)) });
 
-  // BASIS-INVENTAR step 1: the page's choices are ONE model (source × taken × max) with ONE availability
-  // computation — who occupies a unit is `occupants`, read once per entity, never who it was
-  const CH = spec.choices ?? NO_CHOICES;
-  // gap a: the shown record is taken once an entry points at it
-  const SL = CH.find(c => c.source.kind === 'shown' && c.max.each === 1 && c.taken) ?? null;
-  // gap d: the shown record's places; gap e: a stock a tool counts down IS what is left — nothing occupies
-  const CAP = CH.find(c => c.source.kind === 'shown' && c.max.stock) ?? null;
-  const STOCK = CAP?.max.stock ?? null;
-  const COUNTED = Boolean(CAP?.taken);
-  // S2-3: the places may be taken by the CHILDREN (a seat each) — counted by their reference
-  const CAP_KIDS = CAP?.on.part === 'children';
-  // S2-3: units taken once per shown record — typed keys (seats: row + number) or ONE record of a list (the seat)
-  const U = CH.find(c => c.on.part === 'children' && c.max.each === 1 && c.taken) ?? null;
-  // at most n in one send (a page setting)
-  const PER_SEND = CH.find(c => c.on.part === 'children' && c.max.perSend)?.max.perSend ?? null;
-  // ONE reader per entity the choices count on — the page's own entries and the children's
-  const KID_E = (CH.find(c => c.taken && !c.taken.period && c.taken.entity !== E)?.taken?.entity ?? E) as EntityKey;
-  const mainOn = CH.some(c => c.taken && !c.taken.period && c.taken.entity === E);
-  const kidOn = KID_E !== E;
-  const mainOcc = useLiveList(port, E, { enabled: mainOn });
-  const kidOcc = useLiveList(port, KID_E, { enabled: kidOn });
-  const occRows = useCallback((c: EntryChoice | null): JourneyRecord[] => (!c?.taken ? NO_ROWS : c.taken.entity === E ? mainOcc.records : kidOcc.records),
-    [E, mainOcc.records, kidOcc.records]);
-  const occReload = (c: EntryChoice | null): void => { if (c?.taken) void (c.taken.entity === E ? mainOcc.reload() : kidOcc.reload()); };
-  /** the records that occupy under a choice — counted per the shown record, never a freed or a waiting one */
-  const occupants = useCallback((c: EntryChoice | null, rows: JourneyRecord[], perId: string | null): JourneyRecord[] => {
-    const t = c?.taken;
-    if (!t) return NO_ROWS;
-    return rows.filter(r => (!t.per || fieldRef(r, t.per) === perId)
-      && !(t.free && isFreed(r, t.free))
-      && !(t.skip && (r.fields as Record<string, unknown>)[t.skip.field] === t.skip.value));
-  }, []);
-  /** the fields a fresh read of a choice's occupants needs */
-  const occFields = (c: EntryChoice): string[] => (c.taken
-    ? [c.taken.per, ...c.taken.keys, c.taken.free?.statusField, c.taken.skip?.field, c.taken.entity === E ? c.max.stock?.quantity : null] : [])
-    .filter((f): f is string => Boolean(f));
-  const taken = useMemo(
-    () => (SL?.taken ? takenIdsFrom({ entity: E, field: SL.taken.keys[0] }, occupants(SL, occRows(SL), null)) : NO_TAKEN),
-    [SL, E, occRows, occupants],
-  );
+  // BASIS-INVENTAR step 1: the page's choices and what is left of them — their own section (A3)
+  const counting = useEntryChoices({ port, E, choices: spec.choices, pickRecords: cPickList.records });
+  const { CH, SL, CAP, STOCK, COUNTED, CAP_KIDS, U, PER_SEND, mainOn, kidOn, mainOcc, kidOcc, occReload, occupants, occFields,
+    taken, unitRows, UNIT_PICK, unitKey, unitText, takenUnits, freeOf } = counting;
   // this device's own earlier record (`ownRef`): read the list only when the device remembers one
   const OWN = spec.ownRef ?? null;
   const ownList = useLiveList(port, (OWN?.entity ?? E) as EntityKey, { enabled: Boolean(OWN) && ownRecordIds(OWN?.entity ?? '').length > 0 });
   const ownEarlier = OWN ? latestOwnRecord(OWN.entity, ownList.records) : null;
   const ownRefNow = useRef<string | null>(ownEarlier);
   ownRefNow.current = ownEarlier;
-  const unitRows = occRows(U);
-  // step 1d (live theater build 5): the unit may be ONE record a child picks (the seat) — its key is the record's id,
-  // whether the value is a picked id, a `{key, label}` or the stored reference; its words are the record's name
-  const UNIT_PICK = U?.source.kind === 'records' ? { key: U.on.field ?? '', title: U.source.title } : null;
-  const unitKey = useCallback((values: Record<string, unknown>): string => (U?.taken ? U.taken.keys.map(k => {
-    const v = values[k];
-    const raw = String((v && typeof v === 'object' && 'key' in (v as object) ? (v as { key: unknown }).key : v) ?? '').trim();
-    if (UNIT_PICK?.key === k) return /([0-9a-f]{24})\/?$/.exec(raw)?.[1] ?? raw;
-    return raw.toLowerCase();
-  }).join('\u0001') : ''), [U, UNIT_PICK?.key]);
-  const unitText = useCallback((values: Record<string, unknown>): string => (U?.taken ? U.taken.keys.map(k => {
-    const v = values[k];
-    if (UNIT_PICK?.key === k) {
-      const id = unitKey({ [k]: v });
-      const rec = cPickList.records.find(r => r.id === id);
-      const name = (rec && UNIT_PICK.title ? fieldText(rec, UNIT_PICK.title) : '')
-        || String((v && typeof v === 'object' && 'label' in (v as object) ? (v as { label: unknown }).label : '') ?? '');
-      return `${labelOf(KID_E, k)} ${name || '—'}`;
-    }
-    const raw = v && typeof v === 'object' && 'label' in (v as object) ? (v as { label: unknown }).label : v;
-    return `${labelOf(KID_E, k)} ${String(raw ?? '').trim()}`;
-  }).join(', ') : ''), [U, KID_E, UNIT_PICK?.key, UNIT_PICK?.title, unitKey, cPickList.records]);
-  const takenUnits = useCallback((rows: JourneyRecord[], id: string): Map<string, string> => {
-    const out = new Map<string, string>();
-    for (const r of occupants(U, rows, id)) out.set(unitKey(r.fields as Record<string, unknown>), unitText(r.fields as Record<string, unknown>));
-    return out;
-  }, [U, occupants, unitKey, unitText]);
-  // what the entries take of a shown record: each its `quantity`, else one (F2: a cancelled entry, a waiting one: none)
-  const usedOf = useCallback((rows: JourneyRecord[], id: string): number => occupants(CAP, rows, id)
-    .reduce((n, r) => n + (STOCK?.quantity && !CAP_KIDS ? Number((r.fields as Record<string, unknown>)[STOCK.quantity]) || 0 : 1), 0),
-  [CAP, STOCK, CAP_KIDS, occupants]);
-  // free places of a shown record — null when it names no capacity (no limit)
-  const freeOf = useCallback((rec: JourneyRecord, rows: JourneyRecord[] = occRows(CAP)): number | null => {
-    if (!STOCK) return null;
-    const raw = (rec.fields as Record<string, unknown>)[STOCK.field];
-    const total = typeof raw === 'number' ? raw : Number(raw);
-    if (raw === null || raw === undefined || raw === '' || !Number.isFinite(total)) return null;
-    return Math.max(0, COUNTED ? total - usedOf(rows, rec.id) : total);
-  }, [CAP, STOCK, COUNTED, occRows, usedOf]);
-
-  // the records this page may be about: the linked record's, holding the plan's filter — and on a slot
-  // page not taken (the one this device took stays, so its sent state still shows it)
-  const mine = memory?.subject ?? null;
-  const subjects = useMemo(() => {
-    if (!S) return [];
-    const rows = subjectList.records.filter(r => holds(r, S, linkedId) && (!taken.has(r.id) || r.id === mine)
-      // gap d: a full record is not offered — unless a waiting list takes the entry
-      && (!STOCK || STOCK.waitlist || r.id === mine || freeOf(r) !== 0));
-    return S.maxRecords === 1 ? rows.slice(0, 1) : rows;
-  }, [subjectList.records, S, linkedId, taken, mine, STOCK, freeOf]);
-  // the chosen record belongs to the draft: a reload (or a remount) keeps it like every typed value —
-  // before, it lived only here, and a page that lost it sent without its reference (live 03.12.2026)
-  const subjectDraft = `subject:${linkedId ?? ''}`;
-  const [picked, setPickedState] = useState<string | null>(() => readJourneyExtra<string>(draftKey, subjectDraft));
-  const setPicked = useCallback((id: string | null) => {
-    setPickedState(id);
-    writeJourneyExtra(draftKey, subjectDraft, id);
-  }, [draftKey, subjectDraft]);
-  const needsPick = subjects.length > 1;
-  const remembered = memory !== null && (!S || (memory.subject !== null && subjects.some(r => r.id === memory.subject)));
-  const subject = !S ? null
-    : remembered ? subjects.find(r => r.id === memory?.subject) ?? null
-      : needsPick ? subjects.find(r => r.id === picked) ?? null : subjects[0] ?? null;
-  const subjectRef = useRef<JourneyRecord | null>(subject);
-  subjectRef.current = subject;
-  // stage 3: the taken periods of the chosen resource (the whole entity without a resource)
-  const BK = CH.find(c => c.source.kind === 'period') ?? null;
-  const B = BK && BK.source.kind === 'period'
-    ? { from: BK.source.from, to: BK.source.to, unit: BK.source.unit, resource: BK.taken?.per ?? null, statusField: BK.taken?.free?.statusField ?? null }
-    : null;
-  const occ = useOccupancy((port ?? NO_PORT) as ReadPort, E, { resource: B?.resource ? subject?.id ?? null : null });
+  // the records this page may be about and the one it shows — their own section (A3)
+  // the visitor's answers the shown list narrows by — one render behind the choice, like `cond` below
+  const [answered, setAnswered] = useState<Record<string, string>>({});
+  const { subjects, picked, setPicked, needsPick, remembered, subject, subjectRef, waitsFor, narrowedAway } = useEntrySubject({
+    S, records: subjectList.records, linkedId, taken, memory, STOCK, freeOf, draftKey, answers: answered });
+  // stage 3: the booked period — its own section (A3): the taken periods, places per period, the waiting list
+  const booking = useBookingSection({ port, E, choice: CH.find(c => c.source.kind === 'period') ?? null, records: subjectList.records, subject, subjectRef });
+  const { B, occ } = booking;
+  // the waiting value a full send carries — the places' (gap d) or the period's (A4), never both
+  const WAIT = STOCK?.waitlist ?? B?.waitlist ?? null;
 
   // ── the visitor's input ──────────────────────────────────────────────────────
   // gap b: a conditional field is asked, checked and sent only while its condition holds — `cond` mirrors
@@ -554,7 +478,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   const fields = useMemo(() => spec.fields.map(f => f.key).filter(k => shownIn(k, cond)), [spec.fields, shownIn, cond]);
   const required = useMemo(() => Object.fromEntries(spec.fields.map(f => [f.key, f.required && shownIn(f.key, cond)])), [spec.fields, shownIn, cond]);
   // the input steps: the design's, or — for a review or a second record without steps — all fields on one step
-  const stepped = stepsIn.length > 1 || review;
+  const stepped = stepsIn.length > 1 || review || always;
   const steps = useMemo(() => (stepsIn.length > 1 ? stepsIn : stepped ? [spec.fields.map(f => f.key)] : NO_STEPS), [stepsIn, stepped, spec.fields]);
   // field → its step: the form's error summary and „Ändern“ read it, the shell's draft keeps it
   const stepOf = useMemo(
@@ -574,6 +498,18 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   useEffect(() => { setCond(prev => (JSON.stringify(prev) === condSig ? prev : condNow)); },
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [condSig]);
+  const answersNow = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const a of S?.answers ?? []) {
+      const v = condValue(form.values[a.answer]);
+      if (v !== null && v !== undefined && v !== '') out[a.answer] = String(v);
+    }
+    return out;
+  }, [S, form.values]);
+  const answersSig = JSON.stringify(answersNow);
+  useEffect(() => { setAnswered(prev => (JSON.stringify(prev) === answersSig ? prev : answersNow)); },
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [answersSig]);
   // stage 2: the record created first, and the children's editor
   // F6: the parent's and the children's own conditions — on their own values, one render behind like `cond`
   const [pCond, setPCond] = useState<Record<string, unknown>>({});
@@ -628,6 +564,22 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   // custom-block spec, step 3: display blocks read the lists they show (through the page's door, as text)
   const DB = useMemo(() => (spec.customBlocks ?? []).filter(b => b.kind === 'display'), [spec.customBlocks]);
   const displayRecords = usePickRecords(port ?? null, DB.flatMap(b => b.uses));
+  // fleet 0.0.643 (X5, live): a display block's booking named its room as the record URL — a reference reads as
+  // the name of the record the page read (the subject's list, the display lists), never as its address
+  const recordNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const r of subjectList.records) {
+      const name = (S?.title ? fieldText(r, S.title) : '') || displayNameOf((S?.entity ?? spec.entity) as EntityKey, r.fields ?? {});
+      if (name) m.set(r.id, name);
+    }
+    for (const [ent, rows] of Object.entries(displayRecords)) {
+      for (const r of rows ?? []) {
+        const name = displayNameOf(ent as EntityKey, r.fields ?? {});
+        if (name && !m.has(r.id)) m.set(r.id, name);
+      }
+    }
+    return m;
+  }, [subjectList.records, displayRecords, S, spec.entity]);
   const [fieldRejected, setFieldRejected] = useState<Record<string, FieldBlockContract['rejected']>>({});
   // a choice that belongs to another: the other's record (the shown record, or another choice's value) and its name
   const parentOf = (on: string): { id: string; name: string } | null => {
@@ -638,7 +590,9 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     const rec = pk ? (pickRecords[pk.entity] ?? []).find(r => r.id === id) : undefined;
     return { id, name: (rec && pk?.title ? fieldText(rec, pk.title) : '') || form.titleOf(on) };
   };
-  const parentLabel = (on: string): string => (on === 'subject' ? entityLabel(S?.entity as EntityKey) : form.titleOf(on));
+  // the record the entry is about by the entry's own field (one „Lehrkraft“), never by its list's name (V2 on 0.0.673)
+  const parentLabel = (on: string): string => (on === 'subject'
+    ? (spec.shownRef ? form.titleOf(spec.shownRef) : entityLabel(S?.entity as EntityKey)) : form.titleOf(on));
   // a choice of records that belong to another choice (`source.narrow`: `via` their reference, `on` the other)
   const narrowOf = (key: string): { via: string; on: string } | null => {
     const c = CH.find(x => x.on.part === 'main' && x.on.field === key && x.source.kind === 'records');
@@ -653,7 +607,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
       const rows = f.pick ? pickRecords[f.pick.entity] : undefined;
       if (!dep || typeof chosen !== 'string' || !chosen || !rows) continue;
       const rec = rows.find(r => r.id === chosen);
-      if (!rec || fieldRef(rec, dep.via) !== (parentOf(dep.on)?.id ?? null)) (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
+      if (!rec || !refersTo(rec, dep.via, parentOf(dep.on)?.id ?? null)) (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depSig, pickRecords]);
@@ -665,7 +619,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     const loaded = pickRecords[pk.entity];
     const dep = narrowOf(key);
     const parent = dep ? parentOf(dep.on) : null;
-    const rows = (loaded ?? []).filter(r => !dep || (parent !== null && fieldRef(r, dep.via) === parent.id));
+    const rows = (loaded ?? []).filter(r => !dep || (parent !== null && refersTo(r, dep.via, parent.id)));
     const options = rows.map(r => ({ key: r.id, label: (pk.title ? fieldText(r, pk.title) : '') || '—' }));
     const rec = form.record(key);
     const note = !loaded ? tx('Wird geladen …')
@@ -678,137 +632,21 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   const cSig = partCond(C, childForm.values as Record<string, unknown>);
   useEffect(() => { setPCond(prev => (JSON.stringify(prev) === pSig ? prev : JSON.parse(pSig))); }, [pSig]);
   useEffect(() => { setCCond(prev => (JSON.stringify(prev) === cSig ? prev : JSON.parse(cSig))); }, [cSig]);
-  // the entries taken so far live in the draft too (live theater build 3, 03.12.2026: after a reload name and
-  // performance came back, the chosen seats did not — the seat map stood empty under a review that counted 0)
-  const itemsDraft = `items:${linkedId ?? ''}`;
-  const [items, setItemsState] = useState<ChildItem[]>(() => {
-    const kept = readJourneyExtra<ChildItem[]>(draftKey, itemsDraft);
-    return Array.isArray(kept) ? kept.filter(it => it && typeof it.id === 'string' && it.values && Array.isArray(it.rows)) : [];
-  });
-  const setItems = useCallback((next: ChildItem[]) => {
-    setItemsState(next);
-    writeJourneyExtra(draftKey, itemsDraft, next.length ? next : null);
-  }, [draftKey, itemsDraft]);
-  const itemsRef = useRef<ChildItem[]>(items);
-  itemsRef.current = items;
+  // the children's editor: the entries, their units and the block bound to them — its own section (A3)
+  const { items, setItems, itemsRef, addChild, childLabel, childLine, sendMax, UB, keyOfValue, restKeys, blockRejected,
+    takenNow, chooseUnits, setEntryValue, checkChildren, childError, setChildError } = useEntryChildren({
+    C, cKeys, childForm, customBlocks: spec.customBlocks, draftKey, linkedId, counting, subjectRef });
+  // A4: the second kind created several times — its own list, sent after the children
+  const A2 = spec.also ?? null;
+  const also = useChildList(A2, spec.entity, draftKey, `also:${linkedId ?? ''}`);
   const [sendSoon, setSendSoon] = useState(false);
-  const childFilled = () => cKeys.some(k => !isEmptyValue(childForm.values[k]));
-  const addChild = (): boolean => {
-    if (!C) return false;
-    if (!childForm.validate(cKeys)) { setChildError(null); return false; }
-    // snapshot BEFORE the updater (EF-41): the editor is reset right after
-    const item: ChildItem = { id: newRecordKey(), values: childForm.payload(), rows: childForm.summary() };
-    const shownNow = subjectRef.current;
-    if (U) {
-      // S2-3: a unit is taken once — not twice in this list, not one somebody else holds
-      const key = unitKey(item.values as Record<string, unknown>);
-      const said = unitText(item.values as Record<string, unknown>);
-      if (itemsRef.current.some(it => unitKey(it.values as Record<string, unknown>) === key)) {
-        setChildError(tx('„{unit}“ steht schon in deiner Liste.').replace('{unit}', said));
-        return false;
-      }
-      if (shownNow && takenUnits(unitRows, shownNow.id).has(key)) {
-        setChildError(tx('„{unit}“ ist schon vergeben. Bitte wähle etwas anderes.').replace('{unit}', said));
-        return false;
-      }
-    }
-    if (PER_SEND && itemsRef.current.length + 1 > PER_SEND) {
-      setChildError(capSaid);
-      return false;
-    }
-    if (CAP_KIDS && shownNow) {
-      // S2-3: each entry takes a place — no more entries than places left
-      const free = freeOf(shownNow);
-      if (free !== null && itemsRef.current.length + 1 > free) {
-        setChildError(free === 0 ? tx('Ausgebucht — es ist kein Platz mehr frei.') : tx('Es sind nur noch {n} Plätze frei.').replace('{n}', String(free)));
-        return false;
-      }
-    }
-    itemsRef.current = [...itemsRef.current, item];
-    setItems(itemsRef.current);
-    childForm.reset();
-    return true;
-  };
-  const childLabel = C ? entityLabel(C.entity as EntityKey) : '';
-  // live theater build 4 (04.12.2026): „höchstens 8 pro Reservierung“ — a page setting caps one send
-  const capSaid = tx('Es gehen höchstens {n} auf einmal.').replace('{n}', String(PER_SEND ?? ''));
-  const sendMax = (free: number | null): number | null => (PER_SEND ? (free === null ? PER_SEND : Math.min(free, PER_SEND)) : free);
-  const childrenMissing = tx('Bitte mindestens einen Eintrag „{label}“ hinzufügen.').replace('{label}', childLabel);
-  // custom-block spec, step 3: a block bound to these entries (the seat map) chooses `UB.fields`; the page asks
-  // the rest per entry and holds every rule of the units itself
-  const UB = (spec.customBlocks ?? []).find(b => b.kind === 'input' && C !== null && b.binds === C.entity) ?? null;
-  const keyOfValue = (v: unknown): string => String((v && typeof v === 'object' && 'key' in (v as object) ? (v as { key: unknown }).key : v) ?? '').trim();
-  const restKeys = UB && C ? C.fields.map(f => f.key).filter(k => !UB.fields.includes(k)) : NO_KEYS;
-  const [blockRejected, setBlockRejected] = useState<UnitsBlockContract['rejected']>([]);
-  const rowsOf = (values: Record<string, unknown>): SummaryItem[] => (C ? C.fields.map(f => f.key)
-    .filter(k => !isEmptyValue(values[k]))
-    .map(k => ({ key: k, label: labelOf(C.entity as EntityKey, k), value: wordOf(k, values[k]) })) : []);
-  // live theater build 4: a choice the entry holds as its KEY („ermaessigt“) is said with its word
-  const wordOf = (k: string, v: unknown): string => {
-    if (v && typeof v === 'object' && 'label' in (v as object)) return String((v as { label: unknown }).label ?? '');
-    const key = String(v ?? '');
-    return (C ? optionsOf(C.entity as EntityKey, k).find(o => o.key === key)?.label : undefined) ?? key;
-  };
-  const takenNow = (): Array<Record<string, string>> => {
-    const shown = subjectRef.current;
-    if (!UB || !U || !shown) return [];
-    return occupants(U, unitRows, shown.id)
-      .map(r => Object.fromEntries(UB.fields.map(k => [k, keyOfValue((r.fields as Record<string, unknown>)[k])])));
-  };
-  const chooseUnits = (next: Array<Record<string, string>>) => {
-    if (!UB || !C) return;
-    const shown = subjectRef.current;
-    const free = shown && CAP_KIDS ? freeOf(shown) : null;
-    const max = sendMax(free);
-    const taken = new Set(takenNow().map(u => unitKey(u)));
-    const seen = new Set<string>();
-    const keep: ChildItem[] = [];
-    const refused: UnitsBlockContract['rejected'] = [];
-    for (const raw of next) {
-      const unit = Object.fromEntries(UB.fields.map(k => [k, keyOfValue(raw?.[k])]));
-      const key = unitKey(unit);
-      const stockBad = UB.fields.find(k => { const st = C.fields.find(f => f.key === k)?.stock; return !unit[k] || (st && st.length > 0 && !st.includes(unit[k])); });
-      const said = unitText(unit);
-      const why = stockBad ? tx('„{unit}“ gibt es hier nicht.').replace('{unit}', said)
-        : U && taken.has(key) ? tx('„{unit}“ ist schon vergeben. Bitte wähle etwas anderes.').replace('{unit}', said)
-          : seen.has(key) ? tx('„{unit}“ steht schon in deiner Liste.').replace('{unit}', said)
-            : max !== null && keep.length + 1 > max ? (max === 0 ? tx('Ausgebucht — es ist kein Platz mehr frei.') : max !== free ? capSaid : tx('Es sind nur noch {n} Plätze frei.').replace('{n}', String(max)))
-              : null;
-      if (why) { refused.push({ value: unit, reason: why }); continue; }
-      seen.add(key);
-      const before = itemsRef.current.find(it => unitKey(Object.fromEntries(UB.fields.map(k => [k, keyOfValue(it.values[k])]))) === key);
-      const values = before ? before.values : { ...unit };
-      keep.push(before ?? { id: newRecordKey(), values, rows: rowsOf(values) });
-    }
-    itemsRef.current = keep;
-    setItems(keep);
-    setBlockRejected(refused);
-  };
-  const setEntryValue = (id: string, key: string, value: unknown, label?: string) => {
-    const shownValue = label !== undefined && value !== null && value !== '' ? { key: value, label } : value;
-    itemsRef.current = itemsRef.current.map(it => (it.id === id ? { ...it, values: { ...it.values, [key]: shownValue }, rows: rowsOf({ ...it.values, [key]: shownValue }) } : it));
-    setItems(itemsRef.current);
-  };
-  const restMissing = (): string | null => {
-    if (!UB || !C) return null;
-    const required = C.fields.filter(f => restKeys.includes(f.key) && f.required).map(f => f.key);
-    const gap = itemsRef.current.find(it => required.some(k => isEmptyValue(it.values[k])));
-    if (!gap) return null;
-    const k = required.find(x => isEmptyValue(gap.values[x]))!;
-    return tx('Bitte bei „{unit}“ noch „{field}“ angeben.').replace('{unit}', unitText(gap.values)).replace('{field}', labelOf(C.entity as EntityKey, k));
-  };
-  /** the children's part of a check: a filled editor counts as one more entry, at least one entry */
-  const checkChildren = (): boolean | string => {
-    if (!C) return true;
-    if (childFilled() && !addChild()) return false;
-    if (itemsRef.current.length === 0) return childrenMissing;
-    return restMissing() ?? true;
-  };
   const extrasOf = (x: EntryPart): Record<string, unknown> => ({
     ...(x.keyField ? { [x.keyField]: keyRef.current } : {}),
     ...Object.fromEntries(x.deviceFields.map(k => [k, visitor])),
   });
   const [step, setStep] = useState(1);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const pick = useCallback((id: string) => { setPicked(id); setBlocked(null); }, [setPicked]);
   const keyRef = useRef<string>(newRecordKey());
   const waitRef = useRef(false);
 
@@ -821,7 +659,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
       form,
       primary: true,
       values: () => ({
-        ...(spec.shownRef && subjectRef.current ? { [spec.shownRef]: subjectRef.current.id } : {}),
+        ...(spec.shownRef && subjectRef.current && !(spec.linkRef?.preset && spec.linkRef.field === spec.shownRef) ? { [spec.shownRef]: subjectRef.current.id } : {}),
         ...(spec.linkRef && !spec.linkRef.preset && linkedId ? { [spec.linkRef.field]: linkedId } : {}),
         ...(spec.keyField ? { [spec.keyField]: keyRef.current } : {}),
         ...Object.fromEntries(spec.deviceFields.map(k => [k, visitor])),
@@ -829,7 +667,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         // custom-block spec, step 1: the declared derivations, computed from exactly what this send carries
         ...derivedNow(),
         // gap d: an entry that no longer fits goes onto the waiting list (decided at the send's fresh count)
-        ...(waitRef.current && STOCK?.waitlist ? { [STOCK.waitlist.field]: STOCK.waitlist.value } : {}),
+        ...(waitRef.current && WAIT ? { [WAIT.field]: WAIT.value } : {}),
       }),
       ...(P?.ref ? { link: { [P.ref]: 'parent' } } : {}),
     },
@@ -843,11 +681,69 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
       // no `review` here: the designed page lists each entry in its review itself, with its „Ändern“ step — the
       // step's own rows stood there a second time (live theater build 3: two seats read as four blocks)
     } as PlanStep)) : []),
+    // A4: the second kind's records, each with its link to the main record (or the one created first)
+    ...(A2 && also ? also.items.map(it => ({
+      key: `also-${it.id}`, entity: A2.entity as EntityKey,
+      values: () => ({ ...it.values, ...extrasOf(A2) }),
+      link: { ...(A2.ref ? { [A2.ref]: 'entry' } : {}), ...(A2.parentRef ? { [A2.parentRef]: 'parent' } : {}) },
+    } as PlanStep)) : []),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [E, spec, linkedId, visitor, items]);
+  ], [E, spec, linkedId, visitor, items, also?.items]);
 
-  const submit = useJourneySubmit(port as JourneyPort, plan, {
-    draftKey,
+  // the send (A3): the plan, the fresh check, and what this page keeps once sent — the rest is usePageSend's
+  // V2 on 0.0.678: a taken value is refused at the step that asks it (the visitor filled four more steps before
+  // the send said „schon vergeben“) — from a copy read once, again fresh at the send
+  const takenFields = useMemo(() => spec.fields.filter(f => f.taken), [spec.fields]);
+  const takenRead = useMemo(() => [...new Set(takenFields.flatMap(f => [f.key, ...f.taken!.with,
+    ...(f.taken!.statusField ? [f.taken!.statusField] : [])]))], [takenFields]);
+  const [takenRows, setTakenRows] = useState<JourneyRecord[]>([]);
+  const [takenTick, setTakenTick] = useState(0);
+  useEffect(() => {
+    if (!port || takenRead.length === 0) return;
+    let live = true;
+    port.list(E, { fields: takenRead as never }).then(r => { if (live) setTakenRows(r); }, () => undefined);
+    return () => { live = false; };
+  }, [port, E, takenRead, takenTick]);
+  /** the sentence for the first of `keys` someone already has with the same `with` values — a `with` value not
+   *  given yet (asked on a later step) leaves the field to the send's fresh check */
+  const takenIn = (rows: JourneyRecord[], keys: string[]): string | null => {
+    const sent = form.payload() as Record<string, unknown>;
+    const shown = subjectRef.current;
+    const want = (k: string): unknown => (k === spec.shownRef && shown ? shown.id : sent[k]);
+    for (const f of takenFields) {
+      const t = f.taken!;
+      const mine = sent[f.key];
+      if (!keys.includes(f.key) || mine == null || mine === '' || t.with.some(k => want(k) == null || want(k) === '')) continue;
+      const hit = rows.some(r => {
+        const v = (r.fields as Record<string, unknown>);
+        if (t.statusField && t.free?.length) {
+          const st = v[t.statusField];
+          const key = st && typeof st === 'object' ? String((st as { key?: unknown }).key ?? '') : String(st ?? '');
+          if (t.free.includes(key)) return false;
+        }
+        return sameValue(v[f.key], mine) && t.with.every(k => sameValue(v[k], want(k)));
+      });
+      if (hit) return tx('„{label}“ ist schon vergeben. Bitte wähle etwas anderes.').replace('{label}', form.titleOf(f.key));
+    }
+    return null;
+  };
+  const { submit, tried, setTried, renew } = usePageSend({
+    port: port as JourneyPort | null, plan, draftKey, keyRef,
+    entityOf: key => String(plan.find(st => st.key === key)?.entity ?? E),
+    submission: spec.keyField ? { entity: E, linkedId: linkedId ?? null } : null,
+    onSent: () => {
+      const next: EntrySent = { subject: subjectRef.current?.id ?? null,
+        sent: [...(P ? parentForm.summary() : []), ...form.summary(), ...itemsRef.current.map((it, i) => childLine(it.rows, i)),
+          ...(also ? also.entries.map(en => en.line) : [])],
+        at: new Date().toISOString(),
+        ...(WAIT && (waitRef.current || WAIT.always) ? { waiting: true } : {}) };
+      writeSent(storeKey, next);
+      setMemory(next);
+      if (spec.entries) void entryList.reload();
+      if (mainOn) void mainOcc.reload();
+      if (kidOn) void kidOcc.reload();
+      if (CAP && !COUNTED) void subjectList.reload();
+    },
     // read fresh at every send and resend: the shown record must still be the linked record's
     // and still hold the filter — never send for a record that changed meanwhile. A failed
     // read throws: offline is the layer's way (saved, sent when back online)
@@ -864,18 +760,10 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         return freshReads.get(ent)!;
       };
       if (port && B) {
-        // the period must still be free when it is sent — read the taken periods again, never the page's copy
-        const values = form.payload() as Record<string, unknown>;
-        const from = String(values[B.from] ?? ''), to = String(values[B.to] ?? '');
-        const rows = await port.list(E, { fields: [B.from, B.to, B.resource, B.statusField].filter((f): f is string => Boolean(f)) });
-        const taken = occupancyFor(E, rows, { resource: B.resource ? shown?.id ?? null : null, times: B.unit === 'time' });
-        if (B.unit === 'time' && from && to && !(from.slice(0, 16) < to.slice(0, 16))) {
-          return tx('Das Ende muss nach dem Beginn liegen.');
-        }
-        if (from && to && !(B.unit === 'time' ? periodIsFree(from, to, taken) : rangeIsFree(from, to, taken))) {
-          void occ.reload();
-          return tx('Dieser Zeitraum ist inzwischen belegt. Bitte wähle einen anderen.');
-        }
+        // the period must still be free when it is sent (the booking section's fresh read)
+        const period = await booking.fresh(form.payload() as Record<string, unknown>, shown);
+        waitRef.current = period.wait;
+        if (period.refuse) return period.refuse;
       }
       if (port && SL?.taken && shown) {
         // the slot must still be free when it is sent — read who points at it again
@@ -908,6 +796,18 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
           return tx('„{unit}“ ist inzwischen vergeben. Bitte wähle etwas anderes.').replace('{unit}', unitText(hit.values as Record<string, unknown>));
         }
       }
+      if (port) {
+        // V2 on 0.0.675: a value someone already has (the same time with the same teacher) is refused BEFORE the
+        // send — the guard tool removed the later booking only after „Danke, gebucht“
+        if (takenFields.length) {
+          // read fresh — the step's copy may be older than another visitor's send
+          const rows = await port.list(E, { fields: takenRead as never });
+          setTakenRows(rows);
+          // said where the send was pressed (the review's error), like a slot taken meanwhile — „Ändern“ leads back
+          const said = takenIn(rows, spec.fields.map(f => f.key));
+          if (said) return said;
+        }
+      }
       for (const f of spec.fields) {
         // a dependent choice must still belong to the other choice when it is sent — read it again, never the page's copy
         const dep = narrowOf(f.key);
@@ -916,73 +816,76 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         const want = dep.on === 'subject' ? shown?.id ?? null : (form.payload() as Record<string, unknown>)[dep.on] ?? null;
         const rows = await port.list(f.pick.entity as EntityKey, { fields: [dep.via] });
         const rec = rows.find(r => r.id === chosen);
-        if (!rec || fieldRef(rec, dep.via) !== want) {
+        if (!rec || !refersTo(rec, dep.via, typeof want === 'string' ? want : null)) {
           (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
           return tx('„{label}“ passt nicht mehr zur übrigen Auswahl. Bitte wähle neu.').replace('{label}', form.titleOf(f.key));
         }
       }
       if (!port || !S || !shown) return null;
       const now = await port.get(S.entity as EntityKey, shown.id);
-      if (now && holds(now, S, linkedId)) return null;
+      if (now && holds(now, S, linkedId, answersNow)) return null;
       void subjectList.reload();
       return tx('Das ist inzwischen nicht mehr aktiv. Die Seite wurde aktualisiert.');
     }),
   });
 
-  const [tried, setTried] = useState(false);
-  const handled = useRef<unknown>(null);
-  useEffect(() => {
-    const result = submit.result;
-    if (!result || handled.current === result) return;
-    handled.current = result;
-    const ids = Object.values(result.records).map(r => r.id).filter(Boolean);
-    // each record under its OWN entity (until 0.0.625 every id of a send was kept under the main record's
-    // entity — the contact's id as an „own request“). An older device's memory still holds such ids;
-    // `latestOwnRecord` only ever takes an id the read list shows, so they are never used.
-    const entityOf = Object.fromEntries(plan.map(st => [st.key, st.entity]));
-    for (const [key, rec] of Object.entries(result.records)) if (rec.id) rememberOwnRecord(String(entityOf[key] ?? E), rec.id);
-    if (spec.keyField) rememberSubmission(E, ids, keyRef.current, { linkedId: linkedId ?? null });
-    const next: EntrySent = { subject: subjectRef.current?.id ?? null,
-      sent: [...(P ? parentForm.summary() : []), ...form.summary(), ...itemsRef.current.flatMap(it => it.rows)],
-      at: new Date().toISOString(),
-      ...(STOCK?.waitlist && (waitRef.current || STOCK.waitlist.always) ? { waiting: true } : {}) };
-    writeSent(storeKey, next);
-    setMemory(next);
-    setTried(false);
-    if (spec.entries) void entryList.reload();
-    if (mainOn) void mainOcc.reload();
-    if (kidOn) void kidOcc.reload();
-    if (CAP && !COUNTED) void subjectList.reload();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [submit.result]);
 
-  const pickMissing = tx('Bitte wähle zuerst aus, worauf sich dein Eintrag bezieht.');
+  // the record the entry is about, named by its field („Bitte wähle zuerst „Lehrkraft“.“) — V2 on 0.0.681: the
+  // generic „worauf sich dein Eintrag bezieht“ told the visitor nothing
+  const pickMissing = spec.shownRef ? tx('Bitte wähle zuerst „{label}“.').replace('{label}', form.titleOf(spec.shownRef))
+    : tx('Bitte wähle zuerst aus, worauf sich dein Eintrag bezieht.');
+  // the shown list waits for an answer: the visitor reads which one, at the choice and at a stopped send
+  const narrowedBy = (S?.answers ?? [])[0]?.answer;
+  const subjectNote = waitsFor ? tx('Bitte zuerst „{label}“ wählen.').replace('{label}', form.titleOf(waitsFor))
+    : narrowedAway && narrowedBy ? tx('Zu dieser Auswahl bei „{label}“ gibt es gerade nichts. Bitte wähle etwas anderes.').replace('{label}', form.titleOf(narrowedBy))
+      : null;
   // the input steps of the wizard: the record created first, the main record's steps, the children
-  const kinds = useMemo<Array<'parent' | 'main' | 'children'>>(
-    () => [...(P ? ['parent' as const] : []), ...steps.map(() => 'main' as const), ...(C ? ['children' as const] : [])],
-    [P, C, steps]);
-  const wizardSteps = useMemo(() => [...(P ? [pKeys] : []), ...steps, ...(C ? [cKeys] : [])], [P, C, steps, pKeys, cKeys]);
+  const kinds = useMemo<Array<'parent' | 'main' | 'children' | 'also'>>(
+    () => [...(P ? ['parent' as const] : []), ...steps.map(() => 'main' as const), ...(C ? ['children' as const] : []),
+      ...(A2 ? ['also' as const] : [])],
+    [P, C, A2, steps]);
+  const alsoKeys = also?.fields ?? NO_KEYS;
+  const wizardSteps = useMemo(() => [...(P ? [pKeys] : []), ...steps, ...(C ? [cKeys] : []), ...(A2 ? [alsoKeys] : [])],
+    [P, C, A2, steps, pKeys, cKeys, alsoKeys]);
   const pickStep = P ? 2 : 1;
   // one step's check: its own fields, the pick on the first main step, the children's list on theirs
-  // the period the visitor typed is taken already — said when they leave the step that asks it, not
-  // only at the send (live 03.12.2026: three steps filled, then „inzwischen belegt“ for a period
-  // that was taken from the start). The send's fresh read stays the guard against a race.
-  const periodTaken = (): boolean => {
-    if (!B || B.unit !== 'time') return false;
-    const f = form.values[B.from], t = form.values[B.to];
-    if (!f || !t || (B.resource && !subjectRef.current)) return false;
-    const a = String(f).slice(0, 16), b = String(t).slice(0, 16);
-    return a < b && !periodIsFree(a, b, occupancyFor(E, occ.records, { resource: B.resource ? subjectRef.current?.id ?? null : null, times: true }));
+  const periodTaken = (): boolean => booking.periodTaken(form.values as Record<string, unknown>, subjectRef.current);
+  // V2 on 0.0.673: a date outside the plan's window (at least 48 hours ahead, at most 6 weeks) — the sentence, else null
+  const outOfWindow = (keys: string[]): string | null => {
+    for (const k of keys) {
+      const w = spec.fields.find(f => f.key === k)?.window;
+      const raw = (form.values as Record<string, unknown>)[k];
+      if (!w || typeof raw !== 'string' || !raw) continue;
+      const at = new Date(raw.length <= 10 ? `${raw}T23:59:59` : raw);
+      if (Number.isNaN(at.getTime())) continue;
+      const now = new Date();
+      const early = w.earliestHours != null && at.getTime() < now.getTime() + w.earliestHours * 3600_000;
+      const last = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (w.latestDays ?? 0), 23, 59, 59);
+      const late = w.latestDays != null && at.getTime() > last.getTime();
+      if (!early && !late) continue;
+      const label = form.titleOf(k);
+      return (w.earliestHours != null && w.latestDays != null
+        ? tx('„{label}“ geht frühestens {h} Stunden und höchstens {d} Tage im Voraus.')
+        : w.earliestHours != null ? tx('„{label}“ geht frühestens {h} Stunden im Voraus.')
+          : tx('„{label}“ geht höchstens {d} Tage im Voraus.'))
+        .replace('{label}', label).replace('{h}', String(w.earliestHours ?? '')).replace('{d}', String(w.latestDays ?? ''));
+    }
+    return null;
   };
   const checkStep = (n: number): boolean | string => {
     const kind = kinds[n - 1];
     if (kind === 'parent') return parentForm.validate(pKeys);
     if (kind === 'children') return checkChildren();
+    if (kind === 'also') return also ? also.check() : true;
     const keys = wizardSteps[n - 1] ?? [];
     const ok = form.validate(keys.filter(k => fields.includes(k)));
     if (!ok) return false;
-    if (n === pickStep && S && !subjectRef.current) { setTried(true); return pickMissing; }
-    if (B && (keys.includes(B.from) || keys.includes(B.to)) && periodTaken()) return tx('Diese Zeit ist schon belegt. Bitte wähle eine andere.');
+    if (n === pickStep && S && !subjectRef.current) { setTried(true); return subjectNote ?? pickMissing; }
+    const outside = outOfWindow(keys.filter(k => fields.includes(k)));
+    if (outside) return outside;
+    const taken = takenIn(takenRows, keys.filter(k => fields.includes(k)));
+    if (taken) return taken;
+    if (B && !B.waitlist && (keys.includes(B.from) || keys.includes(B.to)) && periodTaken()) return tx('Diese Zeit ist schon belegt. Bitte wähle eine andere.');
     return true;
   };
 
@@ -990,26 +893,32 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     e?.preventDefault();
     if (submit.submitting || remembered) return;
     setTried(true);
-    const before = itemsRef.current.length;
+    setBlocked(null);
+    const before = itemsRef.current.length + (also ? also.size() : 0);
     if (stepped) {
-      // every step in order — the first incomplete one is shown, its error next to its input
+      // every step in order — the first incomplete one is shown, its error next to its input; a sentence
+      // of its own (no pick, a taken time) is said as `blocked`, also where the view draws no steps
       for (let n = 1; n <= wizardSteps.length; n++) {
-        if (checkStep(n) !== true) { setStep(n); return; }
+        const r = checkStep(n);
+        if (r !== true) { setStep(n); if (typeof r === 'string') setBlocked(r); return; }
       }
     } else {
       const okParent = P ? parentForm.validate(pKeys) : true;
       const ok = form.validate();
       const kids = checkChildren();
+      const okAlso = also ? also.check() : true;
       // a refusal of the editor (a taken unit, no place left) keeps its own sentence
       if (typeof kids === 'string') setChildError(kids);
-      if (!okParent || !ok || kids !== true || (S && !subjectRef.current)) return;
+      if (S && !subjectRef.current) setBlocked(subjectNote ?? pickMissing);
+      const outside = ok ? outOfWindow(fields) : null;
+      if (outside) setBlocked(outside);
+      if (!okParent || !ok || kids !== true || !okAlso || (S && !subjectRef.current) || outside) return;
     }
     setChildError(null);
     // a child taken from the editor just now is in the plan only after the next render
-    if (itemsRef.current.length !== before) { setSendSoon(true); return; }
+    if (itemsRef.current.length + (also ? also.size() : 0) !== before) { setSendSoon(true); return; }
     await submit.run();
   };
-  const [childError, setChildError] = useState<string | null>(null);
   useEffect(() => {
     if (!sendSoon) return;
     setSendSoon(false);
@@ -1017,19 +926,21 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
   }, [sendSoon, submit]);
 
   const another = useCallback(() => {
-    submit.reset();
+    renew();
+    // what was just sent is taken now — the step's copy is read again
+    setTakenTick(n => n + 1);
     form.reset();
     parentForm.reset();
     childForm.reset();
     itemsRef.current = [];
     setItems([]);
-    keyRef.current = newRecordKey();
-    handled.current = null;
+    also?.clear();
     // a fresh entry: the steps' draft of the last one is never restored into it
     clearJourneyDraft(draftKey);
     writeSent(storeKey, null);
     setMemory(null);
-    setTried(false);
+    // V2 on 0.0.681: the last entry's teacher stayed chosen while its instrument was gone
+    setPicked(null);
     setStep(1);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [submit, form, storeKey, draftKey]);
@@ -1042,53 +953,13 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     return [...rows].sort(newestFirst);
   }, [entryList.records, spec.entries, subject, linkedId]);
 
-  // gap g: the busy periods of the occupancy list — grouped by period, counted, never named
-  const OV = spec.overview ?? null;
-  const ovList = useLiveList(port, (OV?.entity ?? spec.entity) as EntityKey, { enabled: Boolean(OV) });
-  const overview = useMemo(() => {
-    if (!OV) return null;
-    const counts = new Map<string, number>();
-    for (const r of ovList.records) {
-      const f = r.fields as Record<string, unknown>;
-      const st = OV.statusField ? String(fieldLookup(r, OV.statusField)?.key ?? f[OV.statusField] ?? '') : '';
-      if (st && OV.freeKeys.includes(st)) continue;
-      const a = String(f[OV.from] ?? '').slice(0, 10);
-      const b = String(f[OV.to] ?? '').slice(0, 10);
-      if (!a || !b) continue;
-      counts.set(`${a}|${b}`, (counts.get(`${a}|${b}`) ?? 0) + 1);
-    }
-    return [...counts.entries()].map(([k, count]) => { const [from, to] = k.split('|'); return { from, to, count }; })
-      .sort((x, y) => x.from.localeCompare(y.from));
-  }, [OV, ovList.records]);
-
-  // gap c: the expected values — the visitor's fields and the shown record, evaluated like a dialog's computed field.
-  // One evaluation for previews and derived values: `rows` are the entries created beside the main record.
-  const computeTree = (t: unknown, rows: Array<Record<string, unknown>>, values: Record<string, unknown>): number | null => {
-    const shown = subjectRef.current && spec.shownRef ? { [spec.shownRef]: `record/${subjectRef.current.id}` } : {};
-    const lists = subjectRef.current && spec.shownRef ? { [spec.shownRef]: [{ record_id: subjectRef.current.id, fields: subjectRef.current.fields }] } : {};
-    const pickKey = C?.fields.find(f => f.pick)?.key;
-    const kidLists = pickKey ? { [pickKey]: cPickList.records.map(r => ({ record_id: r.id, fields: r.fields })) } : {};
-    const tree = foldSums(foldCounts(t, rows), inner => rows.reduce((sum, vals) => {
-      const refs = pickKey && vals[pickKey] ? { [pickKey]: `record/${String(vals[pickKey])}` } : {};
-      return sum + (evalComputed(inner as Computed, { ...vals, ...refs }, { lookupLists: kidLists }) ?? 0);
-    }, 0));
-    return evalComputed(tree as Computed, { ...values, ...shown }, { lookupLists: lists });
-  };
-  // F17: a sum over the positions — every entry taken plus the editor when it is filled (it counts as one more)
-  const liveRows = [...items.map(it => it.values), ...(C && cKeys.some(k => !isEmptyValue(childForm.values[k])) ? [childForm.values as Record<string, unknown>] : [])];
-  // custom-block spec, step 1: the derived values as the visitor sees them now; the send computes them again
-  // from what it sends (`derivedNow`), never from this copy
-  const derived = useMemo(() => (spec.derived ?? []).map(d => ({ field: d.field, value: computeTree(d.tree, liveRows, form.values) })),
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [spec.derived, spec.shownRef, subject, form.values, items, C, cKeys, childForm.values, cPickList.records]);
-  // a preview may read what the page computes (live theater build 3: the total from the counted price categories)
-  const previews = useMemo(() => {
-    const values = { ...form.values, ...Object.fromEntries(derived.map(d => [d.field, d.value])) } as Record<string, unknown>;
-    return (spec.previews ?? []).map(p => ({ field: p.field, value: computeTree(p.tree, liveRows, values) }));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spec.previews, spec.shownRef, subject, form.values, items, C, cKeys, childForm.values, cPickList.records, derived]);
-  const derivedNow = (): Record<string, unknown> => Object.fromEntries((spec.derived ?? []).map(d => [
-    d.field, computeTree(d.tree, itemsRef.current.map(it => it.values), form.payload() as Record<string, unknown>) ?? 0]));
+  // gap g: the busy periods the page shows; gap c: the values it computes before and with the send (A3: own sections)
+  const overview = useEntryOverview(port, spec);
+  const { derived, previews, derivedNow } = useComputedValues({
+    spec, subject, subjectRef, pickKey: C?.fields.find(f => f.pick)?.key, pickRecords: cPickList.records, items, itemsRef,
+    editor: C && cKeys.some(k => !isEmptyValue(childForm.values[k])) ? childForm.values as Record<string, unknown> : null,
+    values: form.values as Record<string, unknown>, payload: () => form.payload() as Record<string, unknown>,
+  });
 
   const status: PublicEntryView['status'] =
     !port ? 'loading'
@@ -1098,7 +969,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         : kidOn && kidOcc.loading && !kidOcc.loaded ? 'loading'
         : S && subjectList.error && !subjectList.loaded ? 'error'
           : remembered ? 'done'
-            : S && subjects.length === 0 ? 'empty' : 'form';
+            : S && subjects.length === 0 && !waitsFor && !narrowedAway ? 'empty' : 'form';
 
   // F3 (`uncertain` of the view): a counting list (taken slots, places, occupancy) could not be read whole —
   // the sentence to show instead of the form; null while the page can count
@@ -1109,7 +980,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     status,
     uncertain,
     reload: () => { void subjectList.reload(); void entryList.reload(); },
-    spec, subjects, subject, needsPick, picked, pick: setPicked,
+    spec, subjects, subject, needsPick, subjectNote, picked, pick,
     fieldBlock: (key: string): FieldBlockContract | null => {
       const b = (spec.customBlocks ?? []).find(x => x.kind === 'input' && x.binds === `${spec.entity}.${key}`);
       if (!b) return null;
@@ -1133,7 +1004,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     displayBlocks: DB.map(b => ({
       place: b.place, uses: b.uses,
       contract: { id: b.id, lists: Object.fromEntries(b.uses.map(ent => [ent, (displayRecords[ent] ?? []).map(r => ({
-        id: r.id, values: Object.fromEntries(Object.keys(r.fields ?? {}).map(k => [k, fieldText(r, k)])),
+        id: r.id, values: readableValues(r, recordNames),
       }))])) },
     })),
     form, fields, tried, send, submit, previews, derived, overview, pickOf: mainPickOf,
@@ -1144,7 +1015,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     choices,
     parent: P ? { form: parentForm, fields: pKeys, label: entityLabel(P.entity as EntityKey), pickOf: pickOf(P, parentForm, pPickList.records) } : null,
     children: C ? {
-      form: childForm, fields: cKeys, pickOf: pickOf(C, childForm, cPickList.records), entries: items.map(it => ({ id: it.id, rows: it.rows })), count: items.length, label: childLabel,
+      form: childForm, fields: cKeys, pickOf: pickOf(C, childForm, cPickList.records), entries: items.map((it, i) => ({ id: it.id, rows: it.rows, line: childLine(it.rows, i) })), count: items.length, label: childLabel,
       ...(U && subject ? { taken: [...takenUnits(unitRows, subject.id).values()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) } : {}),
       ...(UB ? {
         block: {
@@ -1168,27 +1039,12 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         childForm.reset(it.values as never);
       },
     } : null,
+    also,
     partial: submit.error && submit.doneCount > 0
       ? plan.slice(0, submit.doneCount).map(st => (st.entity ? entityLabel(st.entity) : st.key))
       : [],
     childError,
-    booking: B ? {
-      from: B.from, to: B.to, blocked: occ.blocked, unit: B.unit === 'time' ? 'time' : 'night',
-      taken: (resourceId: string) => {
-        const f = form.values[B.from], t = form.values[B.to];
-        if (!f || !t) return false;
-        if (B.unit === 'time') {
-          const a = String(f).slice(0, 16), b = String(t).slice(0, 16);
-          return a < b && !periodIsFree(a, b, occupancyFor(E, occ.records, { resource: B.resource ? resourceId : null, times: true }));
-        }
-        return !occ.isFree(String(f), String(t), resourceId);
-      },
-      // a period by the hour: what is taken on the chosen day, for the chosen resource
-      busy: B.unit === 'time' && form.values[B.from]
-        ? occupancyFor(E, occ.records, { resource: B.resource ? subject?.id ?? null : null, times: true })
-          .filter(p => p.start.slice(0, 10) <= String(form.values[B.from]).slice(0, 10) && String(form.values[B.from]).slice(0, 10) <= String(p.end ?? p.start).slice(0, 10))
-          .sort((x, y) => x.start.localeCompare(y.start))
-        : [],
-    } : null,
+    blocked,
+    booking: booking.view(form.values as Record<string, unknown>, subject),
   };
 }

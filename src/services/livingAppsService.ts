@@ -439,9 +439,18 @@ export async function getAppGroups(): Promise<AppGroupInfo[]> {
     })
     .sort((a, b) => b.createdat.localeCompare(a.createdat));
 
-  // Check which appgroups have a deployed dashboard via app params
+  // Check which appgroups have a deployed dashboard via app params. The
+  // namespaced klar.dashboard_url is readable for every member; members
+  // without app_edit get a 404 for la_page_header_additional_url.
+  const dashboardParam = async (appId: string) => {
+    try {
+      const p = await callApi('GET', `/apps/${appId}/params/klar.dashboard_url`, undefined, { silent: true });
+      if (p && typeof p.value === 'string' && p.value.length > 0) return p;
+    } catch { /* not written yet: fall back */ }
+    return callApi('GET', `/apps/${appId}/params/la_page_header_additional_url`, undefined, { silent: true });
+  };
   const paramChecks = await Promise.allSettled(
-    groups.map(g => callApi('GET', `/apps/${(g as any)._firstAppId}/params/la_page_header_additional_url`, undefined, { silent: true }))
+    groups.map(g => dashboardParam((g as any)._firstAppId))
   );
   paramChecks.forEach((result, i) => {
     if (result.status !== 'fulfilled' || !result.value) return;

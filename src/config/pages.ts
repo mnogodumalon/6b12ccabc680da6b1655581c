@@ -42,15 +42,27 @@ export const PAGES: Record<string, PageSpec> = {
         "entity": "buchungen",
         "fields": [
           {
-            "key": "beginn",
-            "required": true
-          },
-          {
             "key": "ende",
             "required": true
           },
           {
-            "key": "mietdauer_stunden",
+            "key": "email",
+            "required": true
+          },
+          {
+            "key": "anlass",
+            "required": true
+          },
+          {
+            "key": "beginn",
+            "required": true
+          },
+          {
+            "key": "verein",
+            "required": false
+          },
+          {
+            "key": "telefon",
             "required": true
           },
           {
@@ -62,23 +74,11 @@ export const PAGES: Record<string, PageSpec> = {
             "required": true
           },
           {
-            "key": "verein",
-            "required": false
-          },
-          {
             "key": "vereins_webseite",
             "required": false
           },
           {
-            "key": "email",
-            "required": true
-          },
-          {
-            "key": "telefon",
-            "required": true
-          },
-          {
-            "key": "anlass",
+            "key": "mietdauer_stunden",
             "required": true
           }
         ],

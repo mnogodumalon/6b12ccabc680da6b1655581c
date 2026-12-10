@@ -358,7 +358,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="raum">{labelFor('raum')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Combobox
           id="raum"
-          placeholder="Welcher Raum?"
+          placeholder=""
           items={raeumeListAll.map(r => ({
             id: r.record_id,
             label: displayNameOf('raeume', r.fields as Record<string, unknown>) || r.record_id,
@@ -378,7 +378,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="beginn">{labelFor('beginn')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <DatePicker
           id="beginn"
-          placeholder="Wann beginnt die Buchung?"
+          placeholder=""
           mode="datetime"
           value={fields.beginn ?? null}
           onChange={v => setFields(f => ({ ...f, beginn: v ?? undefined }))}
@@ -394,7 +394,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="ende">{labelFor('ende')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <DatePicker
           id="ende"
-          placeholder="Wann endet die Buchung?"
+          placeholder=""
           mode="datetime"
           value={fields.ende ?? null}
           onChange={v => setFields(f => ({ ...f, ende: v ?? undefined }))}
@@ -414,7 +414,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
           inputMode="decimal"
           step="any"
           {...numberInputProps(formEnhancements, 'mietdauer_stunden')}
-          placeholder="z. B. 3"
+          placeholder=""
           value={fields.mietdauer_stunden !== undefined ? fields.mietdauer_stunden : (computedValues['mietdauer_stunden'] ?? '')}
           onChange={e => setFields(f => ({ ...f, mietdauer_stunden: clampNumberValue(formEnhancements, 'mietdauer_stunden', e.target.value) }))}
         />
@@ -432,7 +432,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
           inputMode="decimal"
           step="any"
           {...numberInputProps(formEnhancements, 'mietpreis')}
-          placeholder="z. B. 120"
+          placeholder=""
           value={fields.mietpreis !== undefined ? fields.mietpreis : (computedValues['mietpreis'] ?? '')}
           onChange={e => setFields(f => ({ ...f, mietpreis: clampNumberValue(formEnhancements, 'mietpreis', e.target.value) }))}
         />
@@ -446,7 +446,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="vorname">{labelFor('vorname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Input
           id="vorname"
-          placeholder="z. B. Anna"
+          placeholder=""
           value={fields.vorname ?? ''}
           onChange={e => setFields(f => ({ ...f, vorname: e.target.value }))}
           required
@@ -461,7 +461,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="nachname">{labelFor('nachname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Input
           id="nachname"
-          placeholder="z. B. Müller"
+          placeholder=""
           value={fields.nachname ?? ''}
           onChange={e => setFields(f => ({ ...f, nachname: e.target.value }))}
           required
@@ -476,7 +476,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="verein">{labelFor('verein')}</Label>
         <Input
           id="verein"
-          placeholder="z. B. TSV Musterstadt"
+          placeholder=""
           value={fields.verein ?? ''}
           onChange={e => setFields(f => ({ ...f, verein: e.target.value }))}
         />
@@ -489,7 +489,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
           id="vereins_webseite"
           type="url"
           inputMode="url"
-          placeholder="z. B. https://tsv-muster.de"
+          placeholder=""
           value={fields.vereins_webseite ?? ''}
           onChange={e => setFields(f => ({ ...f, vereins_webseite: e.target.value }))}
         />
@@ -502,7 +502,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
           id="email"
           type="email"
           inputMode="email"
-          placeholder="z. B. anna@beispiel.de"
+          placeholder=""
           value={fields.email ?? ''}
           onChange={e => setFields(f => ({ ...f, email: e.target.value }))}
           required
@@ -534,7 +534,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
         <Label htmlFor="anlass">{labelFor('anlass')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Textarea
           id="anlass"
-          placeholder="Wofür wird der Raum genutzt?"
+          placeholder=""
           value={fields.anlass ?? ''}
           onChange={e => setFields(f => ({ ...f, anlass: e.target.value }))}
           rows={3}
@@ -789,7 +789,7 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
                 ${scanning
                   ? 'border-primary/40 bg-primary/5'
                   : scanSuccess
-                    ? 'border-green-500/40 bg-green-50/50'
+                    ? 'border-success/40 bg-success/5'
                     : dragOver
                       ? 'border-primary bg-primary/10 scale-[1.01]'
                       : 'border-muted-foreground/25 hover:border-primary/50 hover:bg-muted/50'
@@ -808,11 +808,11 @@ export function BuchungenDialog({ open, onClose, onSubmit, defaultValues, record
                 </div>
               ) : scanSuccess ? (
                 <div className="flex flex-col items-center justify-center py-8 gap-3">
-                  <div className="h-14 w-14 rounded-full bg-green-100 flex items-center justify-center">
-                    <IconCircleCheck className="h-7 w-7 text-green-600" />
+                  <div className="h-14 w-14 rounded-full bg-success/10 flex items-center justify-center">
+                    <IconCircleCheck className="h-7 w-7 text-success" />
                   </div>
                   <div className="text-center">
-                    <p className="text-sm font-medium text-green-700">{t('scan_success')}</p>
+                    <p className="text-sm font-medium text-success">{t('scan_success')}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">{t('scan_success_sub')}</p>
                   </div>
                 </div>

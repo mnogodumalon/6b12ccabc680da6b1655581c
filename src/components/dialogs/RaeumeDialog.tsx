@@ -332,7 +332,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
         <Label htmlFor="raumname">{labelFor('raumname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Input
           id="raumname"
-          placeholder="z. B. Großer Saal"
+          placeholder=""
           value={fields.raumname ?? ''}
           onChange={e => setFields(f => ({ ...f, raumname: e.target.value }))}
           required
@@ -421,7 +421,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
           inputMode="decimal"
           step="any"
           {...numberInputProps(formEnhancements, 'groesse_qm')}
-          placeholder="z. B. 85"
+          placeholder=""
           value={fields.groesse_qm !== undefined ? fields.groesse_qm : (computedValues['groesse_qm'] ?? '')}
           onChange={e => setFields(f => ({ ...f, groesse_qm: clampNumberValue(formEnhancements, 'groesse_qm', e.target.value) }))}
         />
@@ -735,7 +735,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
         <Label htmlFor="letzte_reinigung">{labelFor('letzte_reinigung')}</Label>
         <DatePicker
           id="letzte_reinigung"
-          placeholder="Wann wurde zuletzt gereinigt?"
+          placeholder=""
           mode="datetime"
           value={fields.letzte_reinigung ?? null}
           onChange={v => setFields(f => ({ ...f, letzte_reinigung: v ?? undefined }))}
@@ -751,7 +751,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
           inputMode="decimal"
           step="any"
           {...numberInputProps(formEnhancements, 'stundensatz')}
-          placeholder="z. B. 25"
+          placeholder=""
           value={fields.stundensatz !== undefined ? fields.stundensatz : (computedValues['stundensatz'] ?? '')}
           onChange={e => setFields(f => ({ ...f, stundensatz: clampNumberValue(formEnhancements, 'stundensatz', e.target.value) }))}
         />
@@ -765,7 +765,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
         <Label htmlFor="hausmeister_vorname">{labelFor('hausmeister_vorname')}</Label>
         <Input
           id="hausmeister_vorname"
-          placeholder="z. B. Thomas"
+          placeholder=""
           value={fields.hausmeister_vorname ?? ''}
           onChange={e => setFields(f => ({ ...f, hausmeister_vorname: e.target.value }))}
         />
@@ -776,7 +776,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
         <Label htmlFor="hausmeister_nachname">{labelFor('hausmeister_nachname')}</Label>
         <Input
           id="hausmeister_nachname"
-          placeholder="z. B. Müller"
+          placeholder=""
           value={fields.hausmeister_nachname ?? ''}
           onChange={e => setFields(f => ({ ...f, hausmeister_nachname: e.target.value }))}
         />
@@ -802,7 +802,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
           id="hausmeister_email"
           type="email"
           inputMode="email"
-          placeholder="z. B. hausmeister@beispiel.de"
+          placeholder=""
           value={fields.hausmeister_email ?? ''}
           onChange={e => setFields(f => ({ ...f, hausmeister_email: e.target.value }))}
         />
@@ -815,7 +815,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
           id="hausverwaltung_webseite"
           type="url"
           inputMode="url"
-          placeholder="z. B. https://www.hausverwaltung.de"
+          placeholder=""
           value={fields.hausverwaltung_webseite ?? ''}
           onChange={e => setFields(f => ({ ...f, hausverwaltung_webseite: e.target.value }))}
         />
@@ -971,7 +971,7 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
                 ${scanning
                   ? 'border-primary/40 bg-primary/5'
                   : scanSuccess
-                    ? 'border-green-500/40 bg-green-50/50'
+                    ? 'border-success/40 bg-success/5'
                     : dragOver
                       ? 'border-primary bg-primary/10 scale-[1.01]'
                       : 'border-muted-foreground/25 hover:border-primary/50 hover:bg-muted/50'
@@ -990,11 +990,11 @@ export function RaeumeDialog({ open, onClose, onSubmit, defaultValues, recordId,
                 </div>
               ) : scanSuccess ? (
                 <div className="flex flex-col items-center justify-center py-8 gap-3">
-                  <div className="h-14 w-14 rounded-full bg-green-100 flex items-center justify-center">
-                    <IconCircleCheck className="h-7 w-7 text-green-600" />
+                  <div className="h-14 w-14 rounded-full bg-success/10 flex items-center justify-center">
+                    <IconCircleCheck className="h-7 w-7 text-success" />
                   </div>
                   <div className="text-center">
-                    <p className="text-sm font-medium text-green-700">{t('scan_success')}</p>
+                    <p className="text-sm font-medium text-success">{t('scan_success')}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">{t('scan_success_sub')}</p>
                   </div>
                 </div>

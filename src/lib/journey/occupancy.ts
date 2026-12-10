@@ -44,6 +44,9 @@ export interface OccupancyOptions {
   /** Keep the MOMENTS (`YYYY-MM-DDTHH:MM`, local time as the platform stores it — never converted) instead of
    *  days: a period by the hour (`periodIsFree`). */
   times?: boolean;
+  /** A4 (places per period): how many records may lie on the same time — a period is taken only where that many
+   *  already overlap. Absent or 1 = every record takes its period alone (today's occupancy). */
+  places?: number;
 }
 
 type RecordLike = { fields: Record<string, unknown> };
@@ -83,7 +86,7 @@ export function occupancyFor(
   const rule = occupancyRuleOf(entity);
   if (!rule) return [];
   const resourceId = opts.resource ? String(opts.resource) : null;
-  return records
+  const ranges = records
     .filter(r => {
       if (rule.resource && resourceId && !refMatches(r.fields[rule.resource], resourceId)) return false;
       return opts.includeFree || !isFreed(r, rule);
@@ -93,6 +96,42 @@ export function occupancyFor(
       end: r.fields[rule.to] ? String(r.fields[rule.to]).slice(0, opts.times ? 16 : 10) : null,
     }))
     .filter(b => b.start);
+  return opts.places && opts.places > 1 ? saturated(ranges, opts.places, Boolean(opts.times)) : ranges;
+}
+
+function nextDay(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/** A4: the parts of the time where at least `places` of the ranges lie at once — the only parts a new record
+ *  cannot take. Ranges are half-open [start, end): a night range without an end is its one night, a moment
+ *  without an end takes no time. Strings compare as the platform stores them (never converted). */
+export function saturated(ranges: readonly OccupancyRange[], places: number, times = false): OccupancyRange[] {
+  const edges: Array<[string, number]> = [];
+  for (const r of ranges) {
+    const end = r.end ? String(r.end) : times ? r.start : nextDay(r.start);
+    if (!(r.start < end)) continue;
+    edges.push([r.start, 1], [end, -1]);
+  }
+  // an end before a start at the same moment: [18–20) and [20–22) never lie at once
+  edges.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+  const out: OccupancyRange[] = [];
+  let n = 0;
+  let from: string | null = null;
+  for (const [at, d] of edges) {
+    n += d;
+    if (from === null && n >= places) from = at;
+    else if (from !== null && n < places) {
+      if (from < at) {
+        const last = out[out.length - 1];
+        if (last && last.end === from) last.end = at; else out.push({ start: from, end: at });
+      }
+      from = null;
+    }
+  }
+  return out;
 }
 
 /** A period by the hour [from, to) — is it free of every taken one? Moments are local ISO strings without a

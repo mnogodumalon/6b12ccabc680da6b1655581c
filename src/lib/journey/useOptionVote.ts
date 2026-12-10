@@ -14,17 +14,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import { locale, tx } from '@/i18n';
 import { formatDate, formatDateTime } from '@/lib/formatters';
-import { readJourneyExtra, writeJourneyExtra } from './draft';
+import { readJourneyExtra, sentStorageKey, writeJourneyExtra } from './draft';
 import { fieldDate, fieldLookup, fieldRef } from './fields';
-import { newRecordKey, rememberSubmission } from './ownSubmissions';
+import { newRecordKey } from './ownSubmissions';
 import { isIncompleteList, type JourneyPort, type JourneyRecord } from './port';
 import { topOne } from './ranking';
 import { displayNameOf, optionsOf, type EntityKey } from './rules';
 import { submissionsOf, type Submission } from './submissions';
-import { useJourneySubmit, type JourneySubmit, type PlanStep } from './useJourneySubmit';
+import type { JourneySubmit, PlanStep } from './useJourneySubmit';
+import { usePageSend } from './usePageSend';
 import { useLiveList } from './useLiveList';
 import { useStepForm, type StepForm } from './useStepForm';
-import { rememberOwnRecord, useVisitorKey } from './visitorKey';
+import { useVisitorKey } from './visitorKey';
 import type { VoteSpec } from './votes';
 
 export interface VoteMine { name: string; at: string; choices: Record<string, string>; ids: string[] }
@@ -214,12 +215,11 @@ export function useOptionVote({ port, vote, parentId, draftKey, closed: closedPr
   const keyRef = useRef<string>(newRecordKey());
   const nameNow = () => personNames.map(k => String(form.get(k) ?? '').trim()).filter(Boolean).join(' ');
 
-  const storeKey = `klar:vote:${draftKey}:${parentId ?? ''}`;
+  const storeKey = useMemo(() => sentStorageKey('vote', draftKey, parentId), [draftKey, parentId]);
   const [mine, setMine] = useState<VoteMine[]>(() => readMine(storeKey));
   useEffect(() => { setMine(readMine(storeKey)); }, [storeKey]);
   const [mode, setMode] = useState<'form' | 'done'>(() => (readMine(storeKey).length > 0 ? 'done' : 'form'));
   const [justSent, setJustSent] = useState(false);
-  const [tried, setTried] = useState(false);
   const [askDouble, setAskDouble] = useState(false);
 
   const plan: PlanStep[] = useMemo(() => [
@@ -245,8 +245,23 @@ export function useOptionVote({ port, vote, parentId, draftKey, closed: closedPr
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [options, A, F, VOTER, vote.answer, parentId, visitor]);
 
-  const submit = useJourneySubmit(port as JourneyPort, plan, {
-    draftKey,
+  // the send (A3): the plan, the fresh check, and what this page keeps once sent — the rest is usePageSend's
+  const { submit, tried, setTried, renew } = usePageSend({
+    port: port as JourneyPort | null, plan, draftKey, keyRef,
+    // each record under its own entity (the voter under the voters')
+    entityOf: key => (key === 'voter' ? F : A),
+    submission: vote.answer.keyField ? { entity: A, linkedId: parentId ?? null } : null,
+    // sent: the device remembers, the form gives way to the closing state
+    onSent: ids => {
+      const entry: VoteMine = { name: nameNow(), at: new Date().toISOString(), choices: { ...choicesRef.current }, ids };
+      const next = [...readMine(storeKey), entry];
+      writeMine(storeKey, next);
+      setMine(next);
+      setJustSent(true);
+      setMode('done');
+      setAskDouble(false);
+      void answerList.reload();
+    },
     // read fresh at every send and resend: a vote closed meanwhile takes nothing. A failed read
     // throws — offline is the layer's way (saved, sent when back online)
     check: async () => {
@@ -256,28 +271,6 @@ export function useOptionVote({ port, vote, parentId, draftKey, closed: closedPr
       return isClosed(rec) ? tx('Diese Abstimmung ist inzwischen geschlossen.') : null;
     },
   });
-
-  // sent: the device remembers, the form gives way to the closing state
-  const handled = useRef<unknown>(null);
-  useEffect(() => {
-    const result = submit.result;
-    if (!result || handled.current === result) return;
-    handled.current = result;
-    const ids = Object.values(result.records).map(r => r.id).filter(Boolean);
-    const entry: VoteMine = { name: nameNow(), at: new Date().toISOString(), choices: { ...choicesRef.current }, ids };
-    const next = [...readMine(storeKey), entry];
-    writeMine(storeKey, next);
-    setMine(next);
-    // each record under its own entity (the voter under the voters')
-    for (const [key, rec] of Object.entries(result.records)) if (rec.id) rememberOwnRecord(key === 'voter' ? F : A, rec.id);
-    if (vote.answer.keyField) rememberSubmission(A, ids, keyRef.current, { linkedId: parentId ?? null });
-    setJustSent(true);
-    setMode('done');
-    setTried(false);
-    setAskDouble(false);
-    void answerList.reload();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [submit.result]);
 
   const missing = options.filter(o => !choices[o.id]);
   const chosen = options.length - missing.length;
@@ -303,13 +296,10 @@ export function useOptionVote({ port, vote, parentId, draftKey, closed: closedPr
   };
 
   const another = () => {
-    submit.reset();
+    renew();
     form.reset();
     setChoices({});
-    keyRef.current = newRecordKey();
-    handled.current = null;
     setJustSent(false);
-    setTried(false);
     setAskDouble(false);
     setMode('form');
   };

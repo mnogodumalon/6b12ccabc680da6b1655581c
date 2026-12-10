@@ -40,7 +40,7 @@ export interface Occupancy {
 export function useOccupancy(
   port: ReadPort,
   entity: EntityKey,
-  opts: { resource?: string | null } = {},
+  opts: { resource?: string | null; placesOf?: (resource: string | null) => number } = {},
 ): Occupancy {
   const rule = occupancyRuleOf(entity);
   const [records, setRecords] = useState<JourneyRecord[]>([]);
@@ -72,14 +72,17 @@ export function useOccupancy(
   useEffect(() => { void load(); }, [load]);
 
   const resource = opts.resource ?? null;
-  const blocked = useMemo(() => occupancyFor(entity, records, { resource }), [entity, records, resource]);
+  // A4: places per period — how many stays the resource takes at once (absent: one)
+  const placesOf = opts.placesOf;
+  const places = placesOf ? placesOf(resource) : 1;
+  const blocked = useMemo(() => occupancyFor(entity, records, { resource, places }), [entity, records, resource, places]);
 
   const isFree = useCallback((from: string | null | undefined, to: string | null | undefined, res?: string | null): boolean => {
     if (!from || !to) return false;
     if (!rule) return true;
-    return rangeIsFree(from, to, occupancyFor(entity, records, { resource: res ?? null }));
+    return rangeIsFree(from, to, occupancyFor(entity, records, { resource: res ?? null, places: placesOf ? placesOf(res ?? null) : 1 }));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the rule is module data
-  }, [entity, records]);
+  }, [entity, records, placesOf]);
 
   const freeIn = useCallback((from: string | null | undefined, to: string | null | undefined) =>
     (r: JourneyRecord): boolean => (!from || !to ? true : isFree(from, to, r.id)), [isFree]);

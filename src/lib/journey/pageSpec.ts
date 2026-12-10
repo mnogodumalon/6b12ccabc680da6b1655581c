@@ -12,7 +12,7 @@ import type { ListSpec } from './usePublicList';
 
 type Part<R extends string> = { role: R; entity: string } & Record<string, unknown>;
 export type PageSource = Part<'directory' | 'subject' | 'entries' | 'choices' | 'overview' | 'options' | 'parent' | 'answers' | 'count' | 'display'>;
-export type PageCreate = Part<'main' | 'parent' | 'children' | 'answer' | 'voter'>;
+export type PageCreate = Part<'main' | 'parent' | 'children' | 'also' | 'answer' | 'voter'>;
 export type PageSelection = { kind: 'one' | 'several' | 'per_option'; field: string; source: string | null } & Record<string, unknown>;
 export type PageCounter = { kind: 'tally' | 'count' } & Record<string, unknown>;
 /** A small closed add-on block (a calendar file, a link from a field, a case number) — none exists yet. */
@@ -58,6 +58,8 @@ export function entryView(ps: PageSpec | undefined): EntrySpec | null {
     multiRef: source('choices'),
     parent: without(ps.creates.find(c => c.role === 'parent'), 'role'),
     children: without(ps.creates.find(c => c.role === 'children'), 'role'),
+    // A4: a second kind created several times, a plain list beside the children
+    ...(ps.creates.some(c => c.role === 'also') ? { also: without(ps.creates.find(c => c.role === 'also'), 'role') } : {}),
     previews: ps.previews,
     overview: source('overview'),
     ...('ownRef' in main ? { ownRef: main.ownRef } : {}),

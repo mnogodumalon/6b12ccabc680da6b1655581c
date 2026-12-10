@@ -17,7 +17,7 @@
  *     return <DesignedEntry page={useFeedbackPage()} design={ENTRY_DESIGNS['feedback']} />;
  *   }
  */
-import { useEffect, useRef, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { IconArrowLeft, IconLoader2, IconMessageCircle } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { tx } from '@/i18n';
@@ -25,8 +25,8 @@ import { formatDate, formatDateTime } from '@/lib/formatters';
 import { fieldText, type JourneyRecord } from '@/lib/journey';
 import type { PublicEntryView } from '@/lib/journey/usePublicEntry';
 import { formatFieldValue } from '@/lib/journey/format';
-import { labelOf, type EntityKey } from '@/lib/journey/rules';
-import type { EntryDesign } from '@/config/designs';
+import { entityLabel, labelOf, type EntityKey } from '@/lib/journey/rules';
+import type { EntryDesign, PageSection } from '@/config/designs';
 import { Bound } from '@/components/blocks/Bound';
 import { FieldErrorSummary } from '@/components/blocks/FieldErrorSummary';
 import { IntentWizardShell, WizardStep } from '@/components/blocks/IntentWizardShell';
@@ -54,20 +54,18 @@ export interface EntryPageModel {
   base: { linkedId: string | null };
 }
 
-export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryPageModel; design: EntryDesign; after?: ReactNode; slug?: string }) {
+/** Today's order of an entry page's parts — the order when the generator gave no sections (a test harness). */
+const DEFAULT_SECTIONS: PageSection[] = [{ type: 'overview' }, { type: 'pick' }, { type: 'fields', role: 'parent' }, { type: 'fields', role: 'main' },
+  { type: 'children' }, { type: 'children', role: 'also' }, { type: 'period' }, { type: 'preview' }, { type: 'entries' }];
+/** The parts that live INSIDE the one form (the send's inputs and what is shown with them). */
+const IN_FORM = new Set<PageSection['type']>(['subject', 'pick', 'fields', 'children', 'period', 'preview']);
+
+/** A reading part the page draws through its wrapper (a display list, an agent's display block) — never an input. */
+const READING = (s: PageSection) => s.type === 'records' || s.type === 'custom';
+
+export function DesignedEntry({ page, design, before, after, slug = '', sections, around }: { page: EntryPageModel; design: EntryDesign; before?: ReactNode; after?: ReactNode; slug?: string; sections?: PageSection[]; around?: (s: PageSection) => ReactNode }) {
   const e = page.entry;
   const spec = e.spec;
-  // custom-block spec, step 3: a DISPLAY block before or after the form — a plain list of its records is the fallback
-  const displayBlock = (place: 'before' | 'after'): ReactNode => e.displayBlocks.filter(d => d.place === place).map(d => (
-    <CustomSlot key={d.contract.id} slot={`${slug}/${d.contract.id}`} contract={d.contract} fallback={
-      <section className="flex flex-col gap-2" data-entry-display-fallback={d.contract.id}>
-        {d.uses.map(ent => (
-          <ul key={ent} className="grid gap-1 text-sm">
-            {(d.contract.lists[ent] ?? []).map(r => <li key={r.id}>{Object.values(r.values).filter(Boolean).slice(0, 3).join(' · ')}</li>)}
-          </ul>
-        ))}
-      </section>} />
-  ));
   const thanksRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (page.state === 'sent') thanksRef.current?.focus?.();
@@ -100,7 +98,8 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
 
   const S = spec.subject;
   // the chosen record is named by its reference's label („Aufführung“) — on the review and on the thanks alike
-  const subjectLabel = (e.spec.shownRef ? ruleLabel(e.spec.entity as RuleEntity, e.spec.shownRef) : '') || tx('Worauf sich dein Eintrag bezieht');
+  const namedSubject = e.spec.shownRef ? ruleLabel(e.spec.entity as RuleEntity, e.spec.shownRef) : '';
+  const subjectLabel = namedSubject || tx('Worauf sich dein Eintrag bezieht');
   // every visitor field, in the design's order: the named ones first, the rest as planned — never fewer
   const fieldOrder = [...design.fields.filter(k => e.fields.includes(k)), ...e.fields.filter(k => !design.fields.includes(k))];
   const titleOf = (r: JourneyRecord): string => (S && S.title ? fieldText(r, S.title) : '') || '—';
@@ -145,7 +144,7 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
       const open = e.tried && !e.subject;
       return (
         <div className="flex flex-col gap-2">
-          <p className="text-sm font-medium" id={`${groupId}-label`}>{tx('Wähle aus, worauf sich dein Eintrag bezieht')}</p>
+          <p className="text-sm font-medium" id={`${groupId}-label`}>{namedSubject || tx('Wähle aus, worauf sich dein Eintrag bezieht')}</p>
           <div
             role="radiogroup"
             id={groupId}
@@ -155,6 +154,8 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
             className={`flex flex-col gap-2 ${open ? 'rounded-2xl ring-2 ring-destructive/40 ring-offset-2 ring-offset-background' : ''}`}
             data-entry-subjects=""
           >
+            {/* the candidates wait for an answer of the visitor (the instrument before its teachers) */}
+            {e.subjectNote ? <p className="text-sm text-[var(--text-subtle)]" data-entry-subject-note="">{e.subjectNote}</p> : null}
             {e.subjects.map(r => {
               const on = e.picked === r.id;
               const busy = e.booking?.taken(r.id) ?? false;
@@ -171,7 +172,7 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
                 >
                   <span className="block font-semibold leading-snug">{titleOf(r)}</span>
                   {bodyOf(r)}
-                  {busy ? <span className="mt-1 block text-sm font-medium text-destructive" data-entry-taken="">{tx('Im gewählten Zeitraum belegt')}</span> : null}
+                  {busy ? <span className="mt-1 block text-sm font-medium text-destructive" data-entry-taken="">{e.booking?.waitlist ? tx('Im gewählten Zeitraum ausgebucht — Warteliste') : tx('Im gewählten Zeitraum belegt')}</span> : null}
                 </button>
               );
             })}
@@ -268,7 +269,10 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
   } else if (page.state === 'empty') {
     body = (
       <div className="flex flex-col items-start gap-3" data-entry-state="empty">
-        <p className="text-sm text-muted-foreground">{tx('Gerade gibt es hier nichts zu beantworten. Schau gleich noch einmal vorbei.')}</p>
+        {/* names what is missing — „nichts zu beantworten“ stood on booking pages too (fleet 0.0.643: D2, V8, X3) */}
+        <p className="text-sm text-muted-foreground">
+          {tx('Gerade gibt es hier keine {name} zur Auswahl. Schau später noch einmal vorbei.').replace('{name}', S ? entityLabel(S.entity as EntityKey) : tx('Einträge'))}
+        </p>
         <Button type="button" variant="outline" className="min-h-11" onClick={page.retry}>{tx('Neu laden')}</Button>
       </div>
     );
@@ -309,7 +313,7 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
             return (
               <Field key={k} form={of} name={k} label={design.labels[k] || tx('Zeitraum')} className="sm:col-span-2">
                 <div data-range-keys={`${e.booking.from} ${e.booking.to}`}>
-                  <AvailabilityRangePicker {...of.range(e.booking.from, e.booking.to, { blocked: e.booking.blocked })} />
+                  <AvailabilityRangePicker {...of.range(e.booking.from, e.booking.to, { blocked: e.booking.blocked, full: e.booking.full })} />
                 </div>
               </Field>
             );
@@ -407,6 +411,15 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
       const block = e.children?.block;
       return block ? <CustomSlot slot={`${slug}/${block.id}`} contract={block} fallback={editor} after={restEditor} /> : editor;
     };
+    // A4: the second kind created several times — a plain list of its own, after the children
+    const alsoEditor = (keys: string[]): ReactNode => (e.also
+      ? <ListEntries list={e.also}>{fieldGrid(keys, e.also.form, e.also.pickOf)}</ListEntries> : null);
+    const alsoPart = e.also ? (
+      <section className="flex flex-col gap-3" data-entry-part="also">
+        <h2 className="text-base font-semibold">{e.also.label}</h2>
+        {alsoEditor(e.also.fields)}
+      </section>
+    ) : null;
     const childrenPart = e.children ? (
       <section className="flex flex-col gap-3" data-entry-part="children">
         <h2 className="text-base font-semibold">{e.children.label}</h2>
@@ -417,13 +430,19 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
     // a period by the hour: what is taken on the chosen day for the chosen resource — a plain list, never who
     const busyBox = e.booking && e.booking.unit === 'time' && e.booking.busy.length > 0 ? (
       <div className="rounded-xl border border-border bg-muted/40 p-3 text-sm" data-entry-busy="" aria-live="polite">
-        <p className="font-medium">{tx('An diesem Tag schon belegt')}</p>
+        <p className="font-medium">{e.booking.waitlist ? tx('An diesem Tag ausgebucht') : tx('An diesem Tag schon belegt')}</p>
         <ul className="mt-1 flex flex-col gap-0.5">
           {e.booking.busy.map(p => (
             <li key={`${p.start}-${p.end}`} data-entry-busy-period="">{formatDateTime(p.start) || p.start} – {formatDateTime(p.end ?? p.start) || p.end}</li>
           ))}
         </ul>
+        {e.booking.waiting ? <p className="mt-2 font-medium" data-range-waiting="">{tx('Diese Zeit ist ausgebucht – deine Buchung kommt auf die Warteliste.')}</p> : null}
       </div>
+    ) : null;
+    // A4: a stay in a full period goes onto the waiting list — the review says it above the confirm (the calendar
+    // says it under its grid)
+    const waitNote = e.booking?.waiting && e.booking.unit !== 'time' ? (
+      <p className="rounded-xl border border-border bg-muted/40 p-3 text-sm font-medium" data-range-waiting="">{tx('Dieser Zeitraum ist ausgebucht – deine Buchung kommt auf die Warteliste.')}</p>
     ) : null;
     // gap c: what the record will cost/amount to — computed here, set by the application after the send
     const previewBox = e.previews.some(p => p.value !== null) || e.derived.length > 0 ? (
@@ -457,6 +476,9 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
       <p role="status" className="rounded-xl bg-muted px-3 py-2 text-sm">{tx('Gerade sind viele gleichzeitig hier — wir senden gleich noch einmal.')}</p>
     ) : e.submit.error ? (
       <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{e.submit.error.message}</p>
+    ) : e.blocked && !(e.needsPick && !e.subject) ? (
+      // why the send stopped where no field says it (the pick says its own sentence at the choice)
+      <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive" data-entry-blocked="">{e.blocked}</p>
     ) : null;
     const sendButton = (
       <Button type="submit" disabled={e.submit.submitting} className="min-h-11 w-full sm:w-auto" data-journey-confirm="">
@@ -464,22 +486,90 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
         {e.submit.submitting ? tx('Wird gesendet …') : (design.send || tx('Senden'))}
       </Button>
     );
+    // A2b: the one card draws its parts in the order of the page's sections (`PAGE_SECTIONS`)
+    const order = (sections && sections.length ? sections : DEFAULT_SECTIONS).map((s, n) => [s, n] as const);
+    // A5b: a reading part BETWEEN two parts of the form stands inside the form where the plan's order puts it
+    const formIdx = order.filter(([s]) => IN_FORM.has(s.type)).map(([, n]) => n);
+    const within = (n: number) => formIdx.length > 0 && n > formIdx[0] && n < formIdx[formIdx.length - 1];
+    const inForm = order.filter(([s, n]) => IN_FORM.has(s.type) || (READING(s) && within(n)));
+    const outside = order.filter(([s, n]) => !IN_FORM.has(s.type) && !(READING(s) && within(n)));
+    const formAt = inForm.length ? inForm[0][1] : order.length;
+    const hasSubject = inForm.some(([s]) => s.type === 'subject' || s.type === 'pick');
+    const firstInput = inForm.findIndex(([s]) => s.type !== 'subject' && s.type !== 'pick' && !READING(s));
+    const question = design.question ? <p className="text-base font-medium">{design.question}</p> : null;
+    const errorSummary = <FieldErrorSummary forms={[...(e.parent ? [e.parent.form] : []), e.form, ...(e.children ? [e.children.form] : []), ...(e.also ? [e.also.form] : [])]} />;
+    const firstMain = order.find(([s]) => s.type === 'fields' && s.role !== 'parent')?.[0];
+    const part = (s: PageSection): ReactNode => {
+      switch (s.type) {
+        case 'overview': return overviewBox;
+        case 'subject': case 'pick': return subject();
+        // a form in steps that became one card has one main section per step: the grid is drawn once, at the first
+        case 'fields': return s.role === 'parent' ? parentPart : s === firstMain ? fieldGrid(fieldOrder) : null;
+        case 'children': return s.role === 'also' ? alsoPart : childrenPart;
+        case 'period': return busyBox;
+        case 'preview': return previewBox;
+        case 'entries': return entriesView();
+        case 'records': case 'custom': return around ? around(s) : null;
+        default: return null;
+      }
+    };
     const W = e.wizard;
+    // A2c: which of the page's sections stand in which step — a fields section opens its step (the parent's, the
+    // n-th main step, the children's), every other section stands in the step before it; without sections today's rules
+    // A5b: a reading part stands in the step of the part before it — before that step's inputs when the step's
+    // inputs come after it, under them otherwise; one before every part stands above the steps
+    const reading: { top: PageSection[]; pre: PageSection[][]; post: PageSection[][] } = { top: [], pre: [], post: [] };
+    const byStep: Array<Array<PageSection['type']>> | null = W && sections && sections.length ? (() => {
+      const out: Array<Array<PageSection['type']>> = W.kinds.map(() => []);
+      reading.pre = W.kinds.map(() => []);
+      reading.post = W.kinds.map(() => []);
+      const asked = W.kinds.map(() => false);
+      const mains = W.kinds.map((k, i) => (k === 'main' ? i : -1)).filter(i => i >= 0);
+      let at = mains[0] ?? 0;
+      let seen = false;
+      for (const s of sections) {
+        if (READING(s)) {
+          (!seen ? reading.top : asked[at] ? reading.post[at] : reading.pre[at])?.push(s);
+          continue;
+        }
+        seen = true;
+        if (s.type === 'fields' && s.role === 'parent') at = Math.max(0, W.kinds.indexOf('parent'));
+        else if (s.type === 'fields') at = mains[Math.min(Math.max((s.step ?? 1) - 1, 0), mains.length - 1)] ?? at;
+        else if (s.type === 'children') at = Math.max(0, W.kinds.indexOf(s.role === 'also' ? 'also' : 'children'));
+        if (s.type === 'fields' || s.type === 'children') asked[at] = true;
+        out[at]?.push(s.type);
+      }
+      return out;
+    })() : null;
+    const readingParts = (list: PageSection[] | undefined): ReactNode => (around && list && list.length
+      ? list.map((s, k) => <Fragment key={`reading-${s.id ?? s.source ?? k}`}>{around(s)}</Fragment>) : null);
+    // A2b in steps too: the entries so far stand where the page's sections put them — before the steps or after
+    // one card made a step (0.0.673): its fields keep the design's order (the hook's step is the plan's order)
+    const byDesign = (keys: string[]): string[] => {
+      const at = (k: string) => { const n = design.fields.indexOf(k); return n < 0 ? design.fields.length : n; };
+      return [...keys].sort((a, b) => at(a) - at(b));
+    };
+    const answersFirst = (spec.subject?.answers ?? []).length > 0;
+    const entriesFirst = order.some(([s, n]) => s.type === 'entries' && n < formAt);
     body = W ? (
       <div className="flex flex-col gap-6">
+        {entriesFirst ? entriesView() : null}
         {overviewBox}
+        {readingParts(reading.top)}
         {/* the one record the entry answers stays in view on every step; a choice of several is step 1's */}
         {e.needsPick ? null : subject()}
         {/* the design's question asks what the FIRST step asks — over the seat map it read „Auf welchen Namen …“ (build 7) */}
         {design.question && W.step === 1 ? <p className="text-base font-medium" data-entry-question>{design.question}</p> : null}
-        <IntentWizardShell currentStep={W.step} onStepChange={W.go} forms={[e.form]} draftKey={W.draftKey} back={false} surface="plain">
+        <IntentWizardShell currentStep={W.step} onStepChange={W.go} forms={[e.form]} draftKey={W.draftKey} back={false} surface="plain"
+          // the record picked on a step is an answer like any field — the chips above the step name it
+          answers={e.needsPick && e.subject ? [{ key: 'subject', label: subjectLabel, value: titleOf(e.subject), step: W.pickStep }] : undefined}>
           {W.steps.map((keys, i) => {
             const n = i + 1;
             const kind = W.kinds[i];
             const mainIndex = W.kinds.slice(0, i).filter(k => k === 'main').length;
             // the last INPUT step sends — unless „Alles richtig?“ follows, whose confirm sends
             const last = n === W.steps.length && !W.review;
-            const title = kind === 'parent' ? e.parent?.label ?? '' : kind === 'children' ? e.children?.label ?? ''
+            const title = kind === 'parent' ? e.parent?.label ?? '' : kind === 'children' ? e.children?.label ?? '' : kind === 'also' ? e.also?.label ?? ''
               : design.steps[mainIndex]?.title || (W.kinds.filter(k => k === 'main').length === 1 ? tx('Deine Angaben') : tx('Schritt {n}').replace('{n}', String(n)));
             return (
               <WizardStep key={`step-${n}`} label={title}>
@@ -495,15 +585,23 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
                   data-entry-state="form"
                   data-entry-step={n}
                 >
-                  {n === W.pickStep && e.needsPick ? subject() : null}
+                  {n === W.pickStep && e.needsPick && !answersFirst ? subject() : null}
+                  {readingParts(reading.pre[i])}
                   {kind === 'parent' && e.parent ? fieldGrid(keys, e.parent.form, e.parent.pickOf)
                     : kind === 'children' && e.children ? <>{childrenEditor(keys)}{kidsNote}</>
-                    : fieldGrid(keys)}
+                    : kind === 'also' && e.also ? alsoEditor(keys)
+                    : fieldGrid(design.steps.length ? keys : byDesign(keys))}
+                  {/* a choice narrowed by the visitor's answer stands AFTER the fields that answer it */}
+                  {n === W.pickStep && e.needsPick && answersFirst ? subject() : null}
+                  {readingParts(reading.post[i])}
                   {/* what is taken on the chosen day stands where the time is chosen — never only at the end */}
-                  {e.booking && (keys.includes(e.booking.from) || keys.includes(e.booking.to)) ? busyBox : null}
+                  {byStep ? (byStep[i].includes('period') ? busyBox : null)
+                    : e.booking && (keys.includes(e.booking.from) || keys.includes(e.booking.to)) ? busyBox : null}
+                  {/* what the page computes stands in its section's step (a review shows it above its confirm instead) */}
+                  {byStep && !W.review && byStep[i].includes('preview') ? previewBox : null}
                   {last ? (
                     <>
-                {previewBox}
+                {byStep ? null : previewBox}
                       {partialState}
                       {sendState}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
@@ -516,7 +614,7 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
                   ) : (
                     <StepNav onNext={W.check} nextStepLabel={n === W.steps.length ? tx('Prüfen')
                       : W.kinds[i + 1] === 'main' ? design.steps[mainIndex + (kind === 'main' ? 1 : 0)]?.title || undefined
-                      : W.kinds[i + 1] === 'children' ? e.children?.label : undefined} />
+                      : W.kinds[i + 1] === 'children' ? e.children?.label : W.kinds[i + 1] === 'also' ? e.also?.label : undefined} />
                   )}
                 </form>
               </WizardStep>
@@ -534,11 +632,13 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
                   variants={[{ id: 'send', label: design.send || tx('Absenden'), confirm: () => e.send() }]}
                   items={[
                     ...(e.subject ? [{ key: 'subject', label: subjectLabel, value: titleOf(e.subject), ...(e.needsPick ? { step: W.pickStep } : {}) }] : []),
-                    ...(e.children ? e.children.entries.flatMap(en => en.rows.map(r => ({ ...r, key: `${en.id}:${r.key}`, step: W.kinds.indexOf('children') + 1 }))) : []),
+                    ...(e.children ? e.children.entries.map(en => ({ ...en.line, key: en.id, step: W.kinds.indexOf('children') + 1 })) : []),
+                    ...(e.also ? e.also.entries.map(en => ({ ...en.line, key: en.id, step: W.kinds.indexOf('also') + 1 })) : []),
                   ]}
                 >
                   {/* above the confirm, never under it */}
                   {busyBox}
+                  {waitNote}
                   {previewBox}
                 </SummaryStep>
                 {/* SummaryStep says a failed send, offline and the queue itself — `sendState` here said it twice */}
@@ -547,32 +647,35 @@ export function DesignedEntry({ page, design, after, slug = '' }: { page: EntryP
             </WizardStep>
           ) : null}
         </IntentWizardShell>
-        {entriesView()}
+        {entriesFirst ? null : entriesView()}
       </div>
     ) : (
       <div className="flex flex-col gap-6">
-        {overviewBox}
+        {outside.map(([s, n]) => n < formAt ? <Fragment key={`${s.type}-${n}`}>{part(s)}</Fragment> : null)}
         <form onSubmit={ev => { void e.send(ev); }} noValidate className="flex flex-col gap-4" data-entry-state="form">
-          {subject()}
-          {design.question ? <p className="text-base font-medium">{design.question}</p> : null}
-          {e.tried ? <FieldErrorSummary forms={[...(e.parent ? [e.parent.form] : []), e.form, ...(e.children ? [e.children.form] : [])]} /> : null}
-          {parentPart}
-          {fieldGrid(fieldOrder)}
-          {childrenPart}
-          {busyBox}
-                {previewBox}
+          {/* the question is asked with the record it is about — at the form's start when the page shows none */}
+          {hasSubject ? null : question}
+          {inForm.map(([s, n], k) => (
+            <Fragment key={`${s.type}-${s.role ?? ''}-${n}`}>
+              {/* the open fields of the last try, above the first input part */}
+              {k === firstInput && e.tried ? errorSummary : null}
+              {part(s)}
+              {s.type === 'subject' || s.type === 'pick' ? question : null}
+            </Fragment>
+          ))}
+          {firstInput < 0 && e.tried ? errorSummary : null}
           {partialState}
           {sendState}
           <div>{sendButton}</div>
         </form>
-        {entriesView()}
+        {outside.map(([s, n]) => n > formAt ? <Fragment key={`${s.type}-${n}`}>{part(s)}</Fragment> : null)}
       </div>
     );
   }
 
   return (
     <PublicShell title={page.heading} description={design.lead || page.lead || undefined} head={design.head}
-      eyebrow={design.eyebrow || undefined} facts={shownFacts} above={displayBlock('before')} below={<>{displayBlock('after')}{after}</>}>
+      eyebrow={design.eyebrow || undefined} facts={shownFacts} above={before} below={after}>
       {body}
     </PublicShell>
   );

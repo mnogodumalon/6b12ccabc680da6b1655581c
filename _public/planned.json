@@ -43,22 +43,33 @@
           "entity": "buchungen",
           "op": "create",
           "fields": [
-            "raum",
-            "beginn",
             "ende",
-            "mietdauer_stunden",
+            "raum",
+            "email",
+            "anlass",
+            "beginn",
+            "verein",
+            "telefon",
             "vorname",
             "nachname",
-            "verein",
             "vereins_webseite",
-            "email",
-            "telefon",
-            "anlass"
+            "mietdauer_stunden"
           ],
           "preset_fields": {
             "status": "angefragt",
             "zahlungsstatus": "offen"
-          }
+          },
+          "typed": [
+            "ende",
+            "email",
+            "beginn",
+            "verein",
+            "telefon",
+            "vorname",
+            "nachname",
+            "vereins_webseite",
+            "mietdauer_stunden"
+          ]
         }
       ]
     }

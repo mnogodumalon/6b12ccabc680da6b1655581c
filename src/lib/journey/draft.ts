@@ -23,6 +23,26 @@ export function draftStorageKey(draftKey: string): string {
   return `${window.location.pathname}#${draftKey}`;
 }
 
+/**
+ * The key of what this device SENT on a public page (`kind` entry | vote | page), per dashboard like a draft.
+ * Before 0.0.645 it was `klar:<kind>:<slug>:<id>` without the dashboard — a vote on one dashboard's
+ * „repertoire-abstimmung“ read „Du hast schon abgestimmt“ on every other dashboard with that slug (fleet
+ * 0.0.643, live). An old key that names a record is still this page's (a record id is unique across
+ * dashboards) and is taken over once; an old key without one may be another dashboard's and is left alone.
+ */
+export function sentStorageKey(kind: 'entry' | 'vote' | 'page', draftKey: string, id: string | null | undefined): string {
+  const key = `klar:${kind}:${draftStorageKey(draftKey)}:${id ?? ''}`;
+  if (!id) return key;
+  try {
+    const legacy = `klar:${kind}:${draftKey}:${id}`;
+    const old = window.localStorage.getItem(legacy);
+    if (old !== null && window.localStorage.getItem(key) === null) window.localStorage.setItem(key, old);
+  } catch {
+    /* storage unavailable */
+  }
+  return key;
+}
+
 function filled(v: unknown): boolean {
   if (v === undefined || v === null || v === '') return false;
   if (Array.isArray(v)) return v.length > 0;

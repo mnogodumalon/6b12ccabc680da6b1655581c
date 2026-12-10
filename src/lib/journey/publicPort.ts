@@ -79,11 +79,14 @@ export interface PublicJourneyPort extends JourneyPort {
 export class IncompleteListError extends Error {
   readonly entity: string;
   readonly read: number;
-  constructor(entity: string, read: number) {
+  /** what WAS read — a single record found in it is certain, whatever the list's end */
+  readonly partial: Record<string, PublicRecordResult>;
+  constructor(entity: string, read: number, partial: Record<string, PublicRecordResult> = {}) {
     super(`list of ${entity} incomplete after ${read} records`);
     this.name = 'IncompleteListError';
     this.entity = entity;
     this.read = read;
+    this.partial = partial;
   }
 }
 
@@ -147,8 +150,8 @@ export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig)
       offset += ids.length;
     }
   };
-  const incomplete = (entity: string, out: Record<string, unknown>): never => {
-    const err = new IncompleteListError(entity, Object.keys(out).length);
+  const incomplete = (entity: string, out: Record<string, PublicRecordResult>): never => {
+    const err = new IncompleteListError(entity, Object.keys(out).length, out);
     if (!reported.has(entity)) {
       reported.add(entity);
       try {
@@ -192,8 +195,18 @@ export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig)
     // No per-record path on a grant: the page the grant hands out is searched.
     async get(entity, id) {
       if (doorParent && entity === doorParent.entity) return parentRecord(id);
-      const rows = await port.list(entity);
-      return rows.find(r => r.id === id) ?? null;
+      try {
+        const rows = await port.list(entity);
+        return rows.find(r => r.id === id) ?? null;
+      } catch (e) {
+        // corpus X2 (04.12.2026): the active question — a list of ONE the grant cuts — read whole came back
+        // „one, then nothing“, which cannot be told from a cut list; the record looked for WAS read, and the
+        // send failed over the list's end. Only a record not read stays unknown (the error goes on).
+        const hit = e instanceof IncompleteListError ? Object.entries(e.partial).find(([k, r]) => (r.id ?? k) === id) : undefined;
+        if (!hit) throw e;
+        const [k, r] = hit;
+        return { id: r.id ?? k, fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null };
+      }
     },
     async create(entity, values) {
       const appId = appIdOf(entity);
